@@ -1688,6 +1688,14 @@ def _chain_has_media(chain) -> bool:
     return False
 
 
+def _chain_contains_forward(chain) -> bool:
+    """链中是否含合并转发（重建后的 `_ForwardNodes` / `Nodes`，或未展开的 `Forward`）。
+
+    independent 节奏模式下据此把「聊天记录」与「普通消息」分到不同队列车道：
+    记录的重建 / 上传慢，不该让普通消息一起等。"""
+    return any(isinstance(comp, (Nodes, Forward)) for comp in (chain or []))
+
+
 def _extract_remote_url(comp) -> str | None:
     """返回组件引用的远程 http(s) URL；本地文件 / base64 / data URI 返回 None。
 
@@ -2149,6 +2157,19 @@ async def _send_with_timeout_retry(send: Callable[[], Awaitable[None]],
     return False, last_err
 
 
+def _next_send_at(send_started: float, interval: float, now: float) -> float:
+    """某规则桶的下一次可发送时刻（单调时钟）。
+
+    间隔从**开始发送**起算，而不是发送完成：聊天记录重建 / 上传可能要几十秒，
+    按完成时刻起算会把后面所有消息整体推后（每次都多等一段发送耗时）；发送耗时
+    本身超过间隔时，则在发送结束后立即补发下一条（`now`）。"""
+    try:
+        gap = max(float(interval or 0), 0.0)
+    except (TypeError, ValueError):
+        gap = 0.0
+    return max(float(now), float(send_started) + gap)
+
+
 # ------------------------
 # 消息链序列化（队列持久化）
 # ------------------------
@@ -2582,15 +2603,18 @@ class MsgForward(star.Star):
         # 发送队列：按规则（rule_key）分桶的 FIFO 队列，队列间隔 > 0 时消息
         # 不立即转发，而是由后台 worker 按每规则独立间隔依次发送（与「冷却」的
         # 丢弃语义互补）。各规则桶互不阻塞——某规则间隔长不会拖慢其他规则的节拍。
+        # independent 节奏模式下同一规则再拆成 record / normal 两条车道（队列 key 加 #车道）。
         self._rule_queues: dict[str, asyncio.Queue] = {}
-        # 每规则下一次允许发送的单调时钟时间戳（无记录=立即可发）；
-        # worker 发送后置为「发送时刻 + 该条间隔」，实现规则级独立限流
+        # 每个队列桶（规则，split 下再分车道）下一次允许发送的单调时钟时间戳
+        # （无记录=立即可发），实现规则级独立限流
         self._rule_next_send: dict[str, float] = {}
         # 唤醒 worker 的事件：新条目入队 / 磁盘恢复入队时 set，
         # 避免 worker 睡在等待中错过到点的条目
         self._queue_wake: asyncio.Event = asyncio.Event()
         # 队列积压按规则归集计数：rule_key → 当前积压条数（入队 +1，worker 取走 -1）
         self._queue_rule_counts: dict[str, int] = {}
+        # 每车道在途的发送任务（independent 模式下车道可并行，但同一车道内仍串行保序）
+        self._lane_tasks: dict[str, asyncio.Task] = {}
         self._queue_worker_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
         # 队列暂停标志：pause 后 worker 停止消费（积压消息暂不发送），resume 恢复
@@ -3649,6 +3673,7 @@ class MsgForward(star.Star):
             f"  默认间隔：{'⏳' + str(default_qi) + 's' if default_qi > 0 else '关闭'}",
             f"  队列总上限：{'无限制' if max_size <= 0 else str(max_size) + ' 条'}",
             f"  媒体本地化：{self._queue_localize_label()}",
+            f"  节奏模式：{self._queue_pacing_label()}",
             f"  媒体缓存保留：{retention} 小时",
             f"  当前积压：{pending} 条",
         ]
@@ -3862,6 +3887,10 @@ class MsgForward(star.Star):
     async def cmd_queue_clear(self, event: AstrMessageEvent):
         """清空当前积压的发送队列，并清理队列媒体缓存"""
         n = self._queue_total_size()
+        # 先取消在途发送，避免清空后又把旧条目发出去
+        for task in list(self._lane_tasks.values()):
+            task.cancel()
+        self._lane_tasks.clear()
         for q in self._rule_queues.values():
             while not q.empty():
                 try:
@@ -4719,6 +4748,7 @@ class MsgForward(star.Star):
         "default_cooldown_seconds": ("queue", "default_cooldown_seconds"),
         "queue_max_size": ("queue", "queue_max_size"),
         "queue_localize_media": ("queue", "queue_localize_media"),
+        "queue_pacing_mode": ("queue", "queue_pacing_mode"),
         "queue_media_retention_hours": ("queue", "queue_media_retention_hours"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
@@ -4864,6 +4894,44 @@ class MsgForward(star.Star):
             "off": "不本地化",
         }.get(self._queue_localize_mode(), "自动（原生记录不预下载）")
 
+    def _queue_pacing_mode(self) -> str:
+        """队列发送节奏模式（配置 queue_pacing_mode）：finish / start / independent。
+
+        finish：间隔从发送完成起算（发完再等，慢记录会把后面整体推后）；
+        start：间隔从开始发送起算，发送耗时不再累加，顺序不变（默认）；
+        independent：聊天记录与普通消息各占一条队列车道、每条消息按自己的开始时刻
+               计时，记录重建 / 上传期间普通消息照常发送；跨车道的先后不保证。
+        兼容早期写法 legacy（=finish）/ split（=independent）；未知值回退 start。"""
+        mode = str(self._conf_get("queue_pacing_mode", "start") or "").strip().lower()
+        if mode in ("finish", "start", "independent"):
+            return mode
+        if mode == "legacy":
+            return "finish"
+        if mode == "split":
+            return "independent"
+        return "start"
+
+    def _queue_pacing_label(self) -> str:
+        """队列发送节奏模式的中文展示（/mf queue status 用）。"""
+        return {
+            "finish": "排队逐条发，发完再等满间隔",
+            "start": "排队逐条发，从开始发送算间隔",
+            "independent": "记录与普通消息分开排队，互不影响",
+        }.get(self._queue_pacing_mode(), "排队逐条发，从开始发送算间隔")
+
+    def _queue_next_send_at(self, lane_key: str, send_started: float, interval: float) -> float:
+        """某队列车道下一次可发送时刻（按当前节奏模式计算）。
+
+        finish 按「发送完成 + 间隔」；start / independent 按「开始发送 + 间隔」，
+        发送耗时超过间隔时结束后立即补发。"""
+        if self._queue_pacing_mode() == "finish":
+            try:
+                gap = max(float(interval or 0), 0.0)
+            except (TypeError, ValueError):
+                gap = 0.0
+            return time.monotonic() + gap
+        return _next_send_at(send_started, interval, time.monotonic())
+
     def _rule_queue_max_size(self, rule: dict) -> int:
         """解析某条规则生效的队列长度上限（条）。
 
@@ -4880,12 +4948,16 @@ class MsgForward(star.Star):
         """统计全部规则队列的积压条数总和（各规则桶 qsize 之和）。"""
         return sum(q.qsize() for q in self._rule_queues.values())
 
-    def _rule_queue(self, rule_key: str) -> asyncio.Queue:
-        """按 rule_key 取对应规则桶队列，不存在时懒创建（空规则 key 归入共用桶）。"""
-        q = self._rule_queues.get(rule_key)
+    def _rule_queue(self, rule_key: str, lane: str = "") -> asyncio.Queue:
+        """取某规则（可选车道）的 FIFO 队列，不存在时懒创建。
+
+        independent 节奏模式下 lane 为 record / normal，同一规则拆成两条互不阻塞的车道；
+        其余模式下 lane 为空，保持「一规则一桶」。"""
+        key = f"{rule_key}#{lane}" if lane else rule_key
+        q = self._rule_queues.get(key)
         if q is None:
             q = asyncio.Queue()
-            self._rule_queues[rule_key] = q
+            self._rule_queues[key] = q
         return q
 
     def _queued_count_for_rule(self, rule_key: str) -> int:
@@ -4988,8 +5060,12 @@ class MsgForward(star.Star):
             # 记录含卡片时备好的「卡片已还原」链（worker 回退重建时换用）
             "card_rebuilt_chain": card_rebuilt_chain,
         }
-        # 按规则分桶入队（不同规则的桶互不阻塞，各自按自己的间隔调度）
-        self._rule_queue(rule_key).put_nowait(item)
+        # 按规则分桶入队（不同规则的桶互不阻塞，各自按自己的间隔调度）；
+        # split 节奏模式下再把聊天记录与普通消息拆成两条车道，互不等待
+        lane = ""
+        if self._queue_pacing_mode() == "independent":
+            lane = "record" if _chain_contains_forward(sanitized_chain) else "normal"
+        self._rule_queue(rule_key, lane).put_nowait(item)
         # 唤醒 worker：可能有规则桶已到可发送时刻（或初始立即可发）
         self._queue_wake.set()
         if rule_key:
@@ -5078,7 +5154,12 @@ class MsgForward(star.Star):
                 result_chain = ([Plain(text=header_text)] + chain) if header_text else chain
                 result = MessageEventResult(chain=result_chain)
                 rk = it.get("rule_key", "") or ""
-                self._rule_queue(rk).put_nowait({
+                # 车道按当前节奏模式重新判定（配置可能在排队期间改过）；
+                # 旧条目没有车道信息，一律落在当前模式应有的车道里
+                lane = ""
+                if self._queue_pacing_mode() == "independent":
+                    lane = "record" if _chain_contains_forward(chain) else "normal"
+                self._rule_queue(rk, lane).put_nowait({
                     "uid": it.get("uid", ""),
                     "target": it.get("target", ""),
                     "result": result,
@@ -5109,12 +5190,16 @@ class MsgForward(star.Star):
             logger.info(f"✅ 已从磁盘恢复 {restored} 条未发送完的队列消息")
 
     async def _queue_worker(self):
-        """后台发送队列消费者：按规则（rule_key）分桶独立调度。
+        """后台发送队列消费者：按规则（rule_key）分桶、必要时再分车道独立调度。
 
         每条规则一个 FIFO 桶，各自维护「下一次可发送时刻」（_rule_next_send），
         到点才发送该桶的下一条——不同规则的间隔互不拖累：60s 的规则不会因
         300s 的规则刚发过一条而被迫多等（旧版单一全局队列 + 统一 sleep 的
         头阻塞问题，见 __init__ 中 _rule_queues 注释）。
+
+        independent 节奏模式下一条规则再拆成 record（聊天记录）与 normal（普通消息）
+        两条车道：同一车道内仍串行保序，但一条慢记录不会挡住普通消息——各车道
+        独立计时、并行发送，跨车道的先后不保证。
 
         单条消息发送失败（含异常）只记录日志、不影响后续消息；整体用外层兜底，
         确保 worker 永不因单条消息或意外异常而退出，避免队列永久卡住。"""
@@ -5124,38 +5209,33 @@ class MsgForward(star.Star):
                 while self._queue_paused:
                     await asyncio.sleep(0.5)
                 now = time.monotonic()
-                # 找一条「已到可发送时刻且有积压」的规则桶（FIFO 依次发送）
-                ready_key = None
-                for rule_key, q in self._rule_queues.items():
-                    if not q.empty() and self._rule_next_send.get(rule_key, 0.0) <= now:
-                        ready_key = rule_key
-                        break
-                if ready_key is not None:
-                    q = self._rule_queues[ready_key]
-                    item = q.get_nowait()
-                    self._dec_queue_count(item.get("rule_key", ""))
-                    try:
-                        await self._send_queued_item(item)
-                    except Exception as e:
-                        logger.error(f"❌ 队列发送异常: {e}")
-                    finally:
-                        q.task_done()
-                    # 间隔从发送完成起算（保持旧版语义：发完一条隔 N 秒再发下一条）
-                    self._rule_next_send[ready_key] = \
-                        time.monotonic() + item.get("interval", 0)
-                    # 发送完立即回到循环顶部：其他规则桶可能已到点
-                    continue
-                # 没有桶到点：睡到最近的到期时刻；期间新条目入队会唤醒提前重算
-                next_at = None
-                for rule_key, q in self._rule_queues.items():
+                # 逐车道派发：到点且该车道没有在途发送时取一条（车道内串行保序）
+                dispatched = False
+                next_at: float | None = None
+                for lane_key, q in list(self._rule_queues.items()):
                     if q.empty():
                         continue
-                    nxt = self._rule_next_send.get(rule_key, 0.0)
-                    if next_at is None or nxt < next_at:
-                        next_at = nxt
+                    in_flight = self._lane_tasks.get(lane_key)
+                    if in_flight is not None and not in_flight.done():
+                        # 车道里还有一条在发：等它结束（结束时 set 唤醒）再取下一跳
+                        continue
+                    due = self._rule_next_send.get(lane_key, 0.0)
+                    if due > now:
+                        next_at = due if next_at is None else min(next_at, due)
+                        continue
+                    item = q.get_nowait()
+                    self._dec_queue_count(item.get("rule_key", ""))
+                    self._lane_tasks[lane_key] = asyncio.create_task(
+                        self._send_lane_item(lane_key, item, now)
+                    )
+                    dispatched = True
+                if dispatched:
+                    # 让出事件循环，继续处理其他到点的车道
+                    await asyncio.sleep(0)
+                    continue
+                # 没有立即能发的：睡到最近到期时刻，或等唤醒（新入队 / 车道发送完成）
                 self._queue_wake.clear()
                 if next_at is None:
-                    # 全部规则桶为空：挂起等待新条目入队
                     await self._queue_wake.wait()
                 else:
                     wait = max(0.0, next_at - time.monotonic())
@@ -5169,6 +5249,21 @@ class MsgForward(star.Star):
             except Exception as e:
                 logger.error(f"❌ 队列 worker 异常，已恢复继续运行: {e!r}")
                 await asyncio.sleep(1)
+
+    async def _send_lane_item(self, lane_key: str, item: dict, send_started: float) -> None:
+        """发送一个车道里的单条消息，结束后更新该车道的下一次可发送时刻。
+
+        失败只记录日志（与旧 worker 一致，单条失败不影响后续消息）；结束时唤醒
+        worker，让它立刻取该车道的下一条（或重算最近的到期时刻）。"""
+        try:
+            await self._send_queued_item(item)
+        except Exception as e:
+            logger.error(f"❌ 队列发送异常: {e}")
+        finally:
+            self._rule_next_send[lane_key] = self._queue_next_send_at(
+                lane_key, send_started, item.get("interval", 0)
+            )
+            self._queue_wake.set()
 
     async def _card_rebuilt_chain_for_queue(
         self, event, sanitized_chain, target: str, at_lookup: bool,
@@ -5407,14 +5502,22 @@ class MsgForward(star.Star):
             # 先发送，目标端看到的先后顺序就反了（队列间隔越长越明显）。这里按来源会话
             # 串行：同一会话的消息严格按到达顺序入队 / 发送，不同来源互不阻塞。以上检查
             # 都是同步配置判断，先到的任务一定先拿到锁。
-            order_lock = self._forward_order_lock(source_umo)
+            # independent 节奏模式下记录与普通消息分成两条队列车道，锁也必须按车道拆开——
+            # 否则慢记录的展开仍会卡住后面普通消息的入队，拆车道就没意义了。
+            lock_key = source_umo
+            if self._queue_pacing_mode() == "independent":
+                lane = "record" if any(
+                    isinstance(c, Forward) for c in event.get_messages()
+                ) else "normal"
+                lock_key = f"{source_umo}#{lane}"
+            order_lock = self._forward_order_lock(lock_key)
             try:
                 async with order_lock:
                     await self._forward_event(
                         event, source_umo, rules, command_name, is_command
                     )
             finally:
-                self._release_forward_order_lock(source_umo)
+                self._release_forward_order_lock(lock_key)
         except Exception as e:
             logger.error(f"❌ 转发逻辑异常: {e}")
 
@@ -5752,6 +5855,10 @@ class MsgForward(star.Star):
     async def terminate(self):
         if self._queue_worker_task is not None:
             self._queue_worker_task.cancel()
+        # 车道里的在途发送任务由 worker 派生，worker 取消后需单独收尾
+        for task in list(getattr(self, "_lane_tasks", {}).values()):
+            task.cancel()
+        self._lane_tasks.clear()
         if self._cleanup_task is not None:
             self._cleanup_task.cancel()
         logger.info("MsgForward plugin terminated")

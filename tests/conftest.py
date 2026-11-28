@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import main as m
 import pytest
 from astrbot.core.message.components import Forward, Plain
@@ -120,6 +122,11 @@ def make_plugin(conf: dict, ctx: FakeCtx | None = None) -> m.MsgForward:
     p._queue_rule_counts = {}
     p._forward_order_locks = {}
     p._forward_order_lock_refs = {}
+    p._lane_tasks = {}
+    p._queue_wake = asyncio.Event()
+    p._rule_queues = {}
+    p._rule_next_send = {}
+    p._queue_paused = False
     return p
 
 
