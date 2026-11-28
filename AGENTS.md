@@ -5,9 +5,9 @@
 >
 > 适用项目：`astrbot_plugin_msg_forward_cc`（AstrBot 跨平台消息转发插件，Python 单文件）。
 >
-> **模板版本**：v0.1.15（2026-11-18） —— 本行标记本文件对应的 `astrbot-plugin` 模板版本。回填项目内容时**不要改动本行**；只有从上游合并到新版本时才把它更新为合并到的版本。
+> **模板版本**：v0.2.3（2026-11-24） —— 本行标记本文件对应的 `astrbot-plugin` 模板版本。回填项目内容时**不要改动本行**；只有从上游合并到新版本时才把它更新为合并到的版本。
 > **来源**：本文件是 [agent-templates](https://github.com/XTsat/agent-templates) 的 `templates/astrbot-plugin/AGENTS.md` 副本，最新版见该仓库 `main` 分支；已回填本项目的插件名、命令前缀、目录结构、命令表与项目特有约定。
-> 用户说「更新 AGENTS」时按此流程：① 打开来源仓库该模板的 `AGENTS.md`，比对头部「模板版本」与本地是否一致——一致说明已是最新，直接结束，不必逐节比对 → ② 不一致才拉取来源模板最新版（**用 GitHub contents API 或带 cache-buster 的 raw URL**，`raw.githubusercontent.com` 直链有 CDN 缓存，可能拿到旧版）→ ③ 与本地逐节比对 → ④ 合并（保留本项目已回填的插件名、命令前缀、目录结构与项目特有约定）→ ⑤ 展示 diff 与改动清单，等用户确认后再落盘，并把头部「模板版本」同步改为合并到的版本。**禁止整文件覆盖**。
+> 用户说「更新 AGENTS」时按此流程：① 打开来源仓库该模板的 `AGENTS.md`，比对头部「模板版本」——一致也要做 ③（版本号相同 ≠ 正文齐全：重写过的文件版本号照样写得对）→ ② 不一致则拉取来源模板最新版（**用 GitHub contents API 或带 cache-buster 的 raw URL**，`raw.githubusercontent.com` 直链有 CDN 缓存，可能拿到旧版）→ ③ 先跑上游 `tools/sync-check.sh <本项目路径>` 拿到缺失清单，再与本地逐节比对（含 `docs/` 下各细则页）→ ④ 合并（保留本项目已回填的插件名、命令前缀、目录结构与项目特有约定）→ ⑤ 展示 diff 与改动清单，等用户确认后再落盘，并把头部「模板版本」同步改为合并到的版本。**禁止整文件覆盖**。
 
 ---
 
@@ -62,6 +62,8 @@
 依赖方向：工具函数不依赖类实例（全模块级函数），类方法只调用模块级工具函数与 `self.config`。
 
 AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、按分区注释组织）与**分层多文件**（`main.py → core → utils / domain`，依赖严格单向）。本项目长期沿用**单文件**风格（行数已超模板建议的 1500 行，仍按分区归位、不做大规模拆分）；若未来拆分，必须改为分层多文件的单向依赖结构，并在整个生命周期内保持一致，不混用两种风格。
+
+分层多文件的目录约定（当前**不适用**，未来拆分时按此执行）：`domain/` 是数据定义层（constants / config / schemas），最底层、无内部依赖；`utils/` 是通用工具层（font / image / hash 等），禁止 import `core/` 或 `main`；`core/` 是核心业务层（analyzer / renderer / worker），纯 Python 逻辑。新增常量放 `domain/constants.py`，禁止散落硬编码；新增配置项改 `domain/config.py` 的 dataclass 字段 + 兜底逻辑 + `_conf_schema.json`。
 
 ### 2.3 指令识别（唤醒词 / 指令消息，模块级）
 
@@ -197,6 +199,7 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 | 模块级常量 | `UPPER_SNAKE`（`_MIME_EXT_MAP`、`_DEFAULT_MEDIA_EXT`、`_QQ_TARGET_PLATFORMS`） |
 | 模块级工具函数 | `snake_case`，下划线前缀区分内部实现（`_download_url_to_local`） |
 | 私有方法 | `_` 前缀 + `snake_case`（`_should_forward`） |
+| Web API 方法 | `api_` 前缀（本插件无 Web API，未来加 `register_web_api` 处理器时遵循） |
 | 命令方法 | `cmd_` 前缀（`cmd_bindraw`、`cmd_queue_status`） |
 | 类名 | `PascalCase`（`MsgForward`、`MsgForwardStore`） |
 | 文件名 | `snake_case`（`main.py`、`_conf_schema.json`） |
@@ -209,6 +212,7 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 - 日志统一 `logger.info/error/warning`，错误信息带 ❌/⚠️ emoji 前缀；分类记录（ValueError = 非法参数/非法 session，OSError = 文件/IO 错误）；单规则失败不影响其他规则；禁止空 `except: pass`（除非注释说明理由）
 - **新增 / 修改的日志必须带 `[astrbot_plugin_msg_forward_cc]` 前缀**（对齐远端模板）；历史日志未带前缀，不强制回改
 - 精确捕获异常类型（`asyncio.TimeoutError`、`OSError`、`ValueError` 等）；确需 `except Exception` 兜底时在注释里写明理由（历史代码已有此写法，不强制回改）
+- **可脱离 AstrBot 单测的层**（本项目为单文件，暂不适用；未来拆分时）：留一个可注入的 logger 出口（如 `core/logger.py` 的 `get_logger()` / `set_logger()`），由 `main.py` 在 `initialize()` 注入，未注入时写 stderr 兜底；并用一条 AST 测试守住「全仓无 `import logging` / `loguru`」
 
 ### 4.4 错误处理与防御性编程
 
@@ -222,6 +226,8 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 - 后台任务用 `asyncio.create_task`（队列 worker、定期清理），`terminate()` 中取消
 - 队列用 `asyncio.Queue`；冷却表/积压计数为纯内存 dict，无跨线程访问
 - 新增代码里的阻塞型 / CPU 密集操作（图片处理、大 payload 编解码、批量文件写入）走 `asyncio.to_thread`，禁止在事件循环里同步阻塞（历史的小文件同步写入不强制回改）
+- 需要限制并发时用 `asyncio.Semaphore(MAX_CONCURRENCY)` + `asyncio.as_completed`，并在 `finally` 中取消未完成任务
+- `ProcessPoolExecutor` 即用即销（`with ProcessPoolExecutor(...)`），子进程结束强制释放内存
 
 ### 4.6 回复消息与权限
 
@@ -476,6 +482,21 @@ async def cmd_queue_status(self, event: AstrMessageEvent):
 
 > 本项目的**硬性要求**：任何改动在合并前，必须同步维护 `README.md` 与 `CHANGELOG.md`。未同步文档 = 任务未完成。这里的「同步」= 追加 / 合并 / 删除条目，按改动性质选择：新增改动追加条目，同一变化合并成一条，发版前被撤销的改动删掉其条目（见 7.1 流程）。
 
+**细则页索引**（v0.2.3 起通用细则拆到 `docs/`，本项目已随模板同步；改对应文档前先读该页）：
+
+| 你要做的事 | 先读 |
+|---|---|
+| 写 / 改 `CHANGELOG.md`（流程、写作视角、版本号时机、多会话并行） | `docs/changelog.md` |
+| CHANGELOG 分组格式、加粗、破坏性标记、老版本折叠 | `docs/changelog-format.md` |
+| 提交与发布流程（提交信息、版本号、测试要求） | `docs/commit.md` |
+| `_conf_schema.json` 字段格式与 WebUI 呈现 | `docs/config.md` |
+| 代码注释、PR 描述 | `docs/notes.md` |
+| 写 / 改 `README.md`（写作视角、何时必须更新、双语） | `docs/readme.md` |
+| README 头部表头与四大板块结构 | `docs/readme-structure.md` |
+| `views/` 目录结构、bridge 通信、脚本加载与兜底 | `docs/views.md` |
+
+> `docs/` 须整个带走：上表任一文件缺失时，对应细则与「多会话并行」等协议即失效（AGENTS 里的摘要只是提醒，不是完整规则）。
+
 ### 7.1 CHANGELOG 维护
 
 #### 流程
@@ -522,6 +543,7 @@ async def cmd_queue_status(self, event: AstrMessageEvent):
 **老版本折叠（按版本段数量，不按日期）**：CHANGELOG 在插件详情页与 GitHub 都是整篇渲染，版本段攒到十几个以后，用户要滚很久才看到「上一版」的差异。因此老版本段默认折叠，阈值按**版本段数量**判定——每次发版只需把「第 4 个」折起来，动作固定，不随发版频率漂移（按日期判定会让长期停更的项目永远全展开、高频发版的项目把刚发的版本也折掉）。
 
 - **保持展开**：`## [Unreleased]` 与**最近 3 个**已发布版本段（`## vX.Y.Z`）——用户最可能回查的差异留在首屏。
+- **破坏性变更永不折叠**：含 `### ⚠️ 破坏性变更` 的版本段无论排到第几个都保持展开（折叠会让升级注意事项静默消失）。
 - **折叠更早的**：第 4 个及更早的版本段整段包进 `<details>`；已折叠的保持折叠，不必每次重新判断。
 - **`<summary>` 自解释**：版本号 + 日期 + 该版本的一句话总结（没有总结就只写版本号与日期），例如 `<summary>v0.2.0 (2026-05-01) — 支持消息转发</summary>`；summary 里不写「点击展开」这类废话。
 - **折叠是发版动作**：把 `[Unreleased]` 落成新版本段时顺手折，见上方「流程」；日常提交不动折叠结构。
@@ -866,6 +888,16 @@ README 的读者是**插件使用者**（服务器管理员、群成员），不
 - [ ] 提交粒度：一个提交只做一件事，文档与代码同提交，无半成品 / 中间态 / 被废弃方案
 - [ ] 提交前展示：已给出待提交文件清单、`git diff --stat`、2–3 个候选提交标题（逐条注明侧重并标出推荐项），并取得用户对本次改动的明确确认（一次性授权，未沿用上一轮）
 - [ ] 提交/推送：已取得用户对本次改动的明确确认（一次性授权，未沿用上一轮）
+
+### 按需检查（只在改动涉及该区域时才看）
+
+- [ ] 改了 `views/`：通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底、不用 `localStorage` / `target="_blank"`、上传自限大小、视图标题进 i18n（细则见 `docs/views.md`）
+- [ ] 发版：只改 `metadata.yaml` 的 `version`（与 CHANGELOG 版本段、`git tag` 一致），并同步 `@register`（本项目无）、README 徽章、i18n
+- [ ] 新建项目：未自行创建 `LICENSE`、README 无许可证章节（本项目按 AGPL 派生关系属既定偏差，见 2.1，不按这条改）
+- [ ] 改了 `metadata.yaml`：`tags` 全量且一标签一概念；README 头部只列重点
+- [ ] 改了 README：头部首行 `<img src="logo.png" alt="插件名" width="160" />`（中英两版都有、`alt` 已填）；配置 > 4 项时按类别分组、单类 ≥ 4 项折叠；未写分步安装
+- [ ] 改了 CHANGELOG 折叠：`[Unreleased]` 与最近 3 段展开，第 4 段起各自 `<details>`；含 `⚠️ 破坏性变更` 的版本段永不折叠（细则见 `docs/changelog-format.md`）
+- [ ] 首次进入项目：§1 的项目特定内容已回填，无残留占位
 
 ---
 
