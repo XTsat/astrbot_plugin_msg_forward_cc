@@ -238,7 +238,7 @@ case OB11MessageDataType.Node: {
 | 发送队列总开关（`queue_enabled`） | bool | `true` | 规则设置了队列间隔即按间隔逐条发送；关闭后所有规则立即转发，可作紧急刹车 |
 | 发送队列总长度上限（`queue_max_size`） | int | `0` | 全部规则合计的积压上限，0=不限制 |
 | 队列媒体本地化（`queue_localize_media`） | string | `auto` | auto=原生转发的记录入队前不下载（发送时由协议端搬运），其余只拷贝可能失效的媒体；always=全部本地化；off=不本地化（最快，队列延迟后源文件被清理可能导致发送失败） |
-| 队列发送节奏（`queue_pacing_mode`） | string | `start` | 控制下一条消息什么时候开始发：finish=发完一条再等满间隔，慢记录会推后后面；start=从开始发送算间隔，默认，前一条超过间隔则发完立刻发下一条；independent=记录与普通消息分开排队，记录发多久都不影响普通消息队列，同类之间仍逐条发 |
+| 队列发送节奏（`queue_pacing_mode`） | string | `start` | 控制下一条消息什么时候开始发：finish=发完一条再等满间隔，慢记录会推后后面；start=从开始发送算间隔，默认，前一条超过间隔则发完立刻发下一条；per_message=每条消息各自从到达时刻算间隔，按到达顺序逐条发，轮到它时已经到点就直接发（跳过剩余等待），前面的拖久了不会推后后面的时刻 |
 | 队列媒体缓存保留时间（`queue_media_retention_hours`） | int | `24` | 队列媒体缓存保留小时数，0=默认 24；重启时清空 |
 
 </details>

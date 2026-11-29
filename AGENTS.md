@@ -153,7 +153,7 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 
 ### 2.7 插件主体 `MsgForward(star.Star)` 生命周期
 
-- `__init__(self, context, config)`：初始化 data_dir（`StarTools.get_data_dir("msg_forward_cc")`）、`pending_file` / `queue_file`、媒体缓存目录、内存冷却表 `_cooldowns`（key = `source_umo|target_umo` → 结束时间戳）、冷却失效告警去重集合 `_cooldown_warned`、发送队列 `_send_queue`（asyncio.Queue）与按规则积压计数 `_queue_rule_counts`、每车道在途发送任务 `_lane_tasks`、worker/清理任务句柄、暂停标志 `_queue_paused`、同一来源会话的转发顺序锁 `_forward_order_locks` 与引用计数 `_forward_order_lock_refs`（见 6.5）；随后执行 `_migrate_legacy_umo_lists()`（旧版 list 格式 UMO 字段 → 每行一条 text，修复 WebUI 校验失败，仅在有 list 值时迁移并保存）、`_migrate_config_groups()`（旧分组 `media` / `at` / `platform` 的存量值搬进 `enhance`）、`_migrate_forward_mode()`（旧「原生转发 / 卡片重建」两开关折算成三态 `forward_send_mode`）与 `_migrate_forward_layers()`（旧「再展开层数」`forward_max_depth` 折算成「总层数」`forward_total_layers`，+1）
+- `__init__(self, context, config)`：初始化 data_dir（`StarTools.get_data_dir("msg_forward_cc")`）、`pending_file` / `queue_file`、媒体缓存目录、内存冷却表 `_cooldowns`（key = `source_umo|target_umo` → 结束时间戳）、冷却失效告警去重集合 `_cooldown_warned`、发送队列 `_send_queue`（asyncio.Queue）与按规则积压计数 `_queue_rule_counts`、每个队列桶在途的发送任务 `_queue_tasks`、worker/清理任务句柄、暂停标志 `_queue_paused`、同一来源会话的转发顺序锁 `_forward_order_locks` 与引用计数 `_forward_order_lock_refs`（见 6.5）；随后执行 `_migrate_legacy_umo_lists()`（旧版 list 格式 UMO 字段 → 每行一条 text，修复 WebUI 校验失败，仅在有 list 值时迁移并保存）、`_migrate_config_groups()`（旧分组 `media` / `at` / `platform` 的存量值搬进 `enhance`）、`_migrate_forward_mode()`（旧「原生转发 / 卡片重建」两开关折算成三态 `forward_send_mode`）、`_migrate_forward_layers()`（旧「再展开层数」`forward_max_depth` 折算成「总层数」`forward_total_layers`，+1）与 `_migrate_queue_pacing_mode()`（已移除的 `independent` / `split` 折算成 `per_message` 并保存）
 - `initialize()`：恢复持久化队列（`_restore_persisted_queue`）→ 启动队列 worker → 启动时清理媒体缓存 → 启动每小时定期清理任务
 - `terminate()`：取消 worker 与清理任务
 
@@ -282,7 +282,7 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 | 队列媒体缓存保留时间（小时） | `queue_media_retention_hours` | int, 24 | 0=默认 24；重启时自动清理全部缓存 |
 | 发送队列总长度上限 | `queue_max_size` | int, 0 | **全部规则合计**的队列积压上限，0=不限制；与规则级独立上限同时生效（先判总上限、再判规则级） |
 | 队列媒体本地化 | `queue_localize_media` | string, auto | auto=原生转发的记录入队前不下载（发送时由协议端搬运，用不到重建链），其余媒体只拷贝可能失效的本地临时路径 / 远程 URL，自带 base64 与已在缓存的跳过；always=全部本地化（回退链最稳）；off=不本地化（最快，队列延迟后源文件被清理可能导致发送失败，失败后仍有重下/占位兜底） |
-| 队列发送节奏 | `queue_pacing_mode` | string, start | finish=排队逐条发，发完一条再等满间隔，慢记录把后面整体推后；start=排队逐条发，默认，从开始发送算间隔，前一条超过间隔时发完立刻发下一条；independent=记录与普通消息分开排队，各占一条车道、各自计时，记录发多久都不影响普通消息队列，同类之间仍逐条发，跨车道先后不保证；兼容早期别名 legacy / split |
+| 队列发送节奏 | `queue_pacing_mode` | string, start | finish=排队逐条发，发完一条再等满间隔，慢记录把后面整体推后；start=排队逐条发，默认，从开始发送算间隔，前一条超过间隔时发完立刻发下一条；per_message=每条消息从自己的到达时刻起各算一个间隔、按到达顺序逐条发，轮到它时已经到点就直接发（跳过剩余等待），前面拖久了不推后后面的计划时刻；兼容早期别名 legacy（=finish）与已移除的 independent / split（都折算成 per_message） |
 | 发送媒体前先下载到本地 | `download_media_before_send` | bool, false | 跨设备转发提示找不到文件时才开启 |
 | 转发聊天记录时保留原始发送时间 | `forward_keep_time` | bool, true | 关闭则聊天记录里每条消息显示为转发时的时间 |
 | 合并记录的发送方式 | `forward_send_mode` | string, auto | auto=自动（能原生就原生，含可还原卡片时改走重建还原）/ native=优先原生（不因卡片改走重建）/ rebuild=优先重建（逐条重写，卡片尽量还原）；旧开关 `forward_native_relay` / `forward_card_auto_rebuild` 升级时自动折算 |
@@ -333,7 +333,7 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 
 - 统一 `self.config.get(key, default)` 读取，防御式转换（`int(...)` 包 `(TypeError, ValueError)`）
 - 只读已知字段、丢弃未知字段：`settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}`（本项目的配置读取分散在多个专有方法里，规则级字段逐个走下方列出的解析方法，不做整体重写）
-- 全局开关类字段也走专有方法：`_card_preview_mode()`（`forward_card_preview`，返回归一化后的模式字符串）、`_forward_avatar_enabled()`（`forward_node_avatar`）、`_forward_total_depth()`（`forward_total_layers`，总层数含最外层，钳制 1~10）、`_forward_max_depth()`（= 总层数 − 1，内部展开函数用的「还能再展开几层」）、`_forward_send_mode()`（`forward_send_mode`，返回 auto / native / rebuild；键缺失时按旧两开关推导）、`_native_forward_enabled()`（是否为 auto/native）、`_forward_card_auto_rebuild()`（是否为 auto/rebuild，即重建时是否尝试还原卡片）、`_queue_localize_mode()`（`queue_localize_media`，返回 auto / always / off，未知值回退 auto；auto 下原生转发条目入队前不本地化）、`_queue_pacing_mode()`（`queue_pacing_mode`，返回 finish / start / independent，早期别名 legacy / split 会归一化，未知值回退 start）与 `_queue_pacing_label()`（状态展示）、`_conf_bool()`（布尔配置解析，兼容字符串 false）；唤醒词走模块级 `_global_wake_prefixes()`（只读 AstrBot 全局 `wake_prefix`）
+- 全局开关类字段也走专有方法：`_card_preview_mode()`（`forward_card_preview`，返回归一化后的模式字符串）、`_forward_avatar_enabled()`（`forward_node_avatar`）、`_forward_total_depth()`（`forward_total_layers`，总层数含最外层，钳制 1~10）、`_forward_max_depth()`（= 总层数 − 1，内部展开函数用的「还能再展开几层」）、`_forward_send_mode()`（`forward_send_mode`，返回 auto / native / rebuild；键缺失时按旧两开关推导）、`_native_forward_enabled()`（是否为 auto/native）、`_forward_card_auto_rebuild()`（是否为 auto/rebuild，即重建时是否尝试还原卡片）、`_queue_localize_mode()`（`queue_localize_media`，返回 auto / always / off，未知值回退 auto；auto 下原生转发条目入队前不本地化）、`_queue_pacing_mode()`（`queue_pacing_mode`，返回 finish / start / per_message，早期别名 legacy / split 会归一化——independent / split 折算成 per_message，未知值回退 start）、`_queue_due_at()`（某队列桶队首条目的可发送时刻：per_message 读条目自带的 `due_at`，其余读桶级 `_rule_next_send`）与 `_queue_pacing_label()`（状态展示）、`_conf_bool()`（布尔配置解析，兼容字符串 false）；唤醒词走模块级 `_global_wake_prefixes()`（只读 AstrBot 全局 `wake_prefix`）
 - 规则级字段解析统一走专有方法：`_cooldown_for(rule)`（未设置=继承全局、显式 0=关闭）、`_queue_interval_for(rule)`、`_rule_queue_max_size(rule)`、`_should_download_media(rule)`、`_should_at_lookup(rule)`、`_at_lookup_ttl()`；内容类型走模块级 `_content_types_for(rule, config)`
 
 ---
@@ -424,7 +424,7 @@ async def cmd_queue_status(self, event: AstrMessageEvent):
 
 ### 6.5 主转发逻辑 `forward_message`（事件监听）
 
-**顺序保证**：AstrBot 的 `event_bus.dispatch` 给每条消息事件单独 `create_task` 并发执行，而聊天记录要先 `get_forward_msg` 拉取、队列模式还要本地化媒体，比纯文字慢得多——不串行化时后到的消息会先入队 / 先发送，目标端看到的顺序就反了（队列间隔越大越明显）。因此 `forward_message` 先做入口判断（无规则 / 指令未勾选 / 用户名单不放行，全是只读配置的同步判断），再按 `source_umo` 取顺序锁，把整条事件交给 `_forward_event(event, source_umo, rules, command_name, is_command)` 处理：同一来源会话的消息严格按到达顺序入队 / 发送，不同来源互不阻塞。锁对象在无人使用（引用计数归零）时回收，避免按来源无限增长。`queue_pacing_mode=independent` 时锁键再按车道拆成 `source_umo#record` / `source_umo#normal`——记录与普通消息本来就是两条队列，锁不拆的话慢记录的展开仍会卡住普通消息入队。
+**顺序保证**：AstrBot 的 `event_bus.dispatch` 给每条消息事件单独 `create_task` 并发执行，而聊天记录要先 `get_forward_msg` 拉取、队列模式还要本地化媒体，比纯文字慢得多——不串行化时后到的消息会先入队 / 先发送，目标端看到的顺序就反了（队列间隔越大越明显）。因此 `forward_message` 先做入口判断（无规则 / 指令未勾选 / 用户名单不放行，全是只读配置的同步判断），再按 `source_umo` 取顺序锁，把整条事件交给 `_forward_event(event, source_umo, rules, command_name, is_command, arrived_at=...)` 处理（`arrived_at` 是取锁前采样的单调时钟，供 per_message 给每条消息记独立的计划发送时刻）：同一来源会话的消息严格按到达顺序入队 / 发送，不同来源互不阻塞。锁对象在无人使用（引用计数归零）时回收，避免按来源无限增长。所有节奏模式都只按 `source_umo` 一把锁（不再按消息类型拆车道）。
 
 事件级流程（匹配 source 命中的所有规则前）：
 1. `event.get_messages()` 取原始链
@@ -445,7 +445,7 @@ async def cmd_queue_status(self, event: AstrMessageEvent):
 
 **队列模式下的冷却（有意设计，非 bug）**：队列分支先于冷却检查 `continue`，冷却判断与写入只在即时发送路径执行、后台 worker 不读 `_cooldowns`，因此规则同时配置冷却与队列间隔时冷却**实际失效**，只有队列间隔在限流；`_cooldown_ignored(rule)` 判定（`queue_enabled` 开启且规则队列间隔 > 0），`_format_rules` / `cmd_filter_list` 显示 `❄失效(队列中)` / `❄Ns（队列中失效）` 标记，`forward_message` 按 `_cooldown_warned`（rule_key 去重）只告警一次。
 
-**队列 worker（`_queue_worker` / `_send_lane_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶、`independent` 模式下再按车道（`record` / `normal`）拆分；worker 只做派发，每条车道同一时刻最多一个在途发送任务（`_lane_tasks`），车道内 FIFO 保序、车道间并行（跨车道先后不保证）。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）/ independent 按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
+**队列 worker（`_queue_worker` / `_send_queue_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶，worker 只做派发，每个桶同一时刻最多一个在途发送任务（`_queue_tasks`），桶内 FIFO 保序、不同规则之间并行发送。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）、per_message 按条目自带的 `due_at`（事件到达时刻 + 间隔，`_queue_due_at` + `_PacedQueue.head_due`）——桶内 FIFO 保序，队首到点才发，已到点的跳过剩余等待立即发。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
 
 ### 6.6 过滤系统
 
@@ -906,7 +906,7 @@ README 的读者是**插件使用者**（服务器管理员、群成员），不
 - 绑定流程：`add` 生成码 → 目标会话 `bind`，绑定码一次性（pop 即删），未绑定的码存在 pending.json
 - `bind`/`bindraw` 创建的规则自动带 `__template_key: "rule"`（WebUI 正确渲染模板列表）与 `remark` 编号（`规则 #N`）
 - 冷却表是纯内存的，重启后冷却状态丢失（不持久化）
-- 同一来源会话的转发按到达顺序串行（`_forward_order_locks`，见 6.5）：AstrBot 每条消息事件一个 task，聊天记录展开 / 媒体本地化较慢，不串行化时后到的消息会先入队、先发送。`queue_pacing_mode=independent` 时锁与队列都按「记录 / 普通」车道拆开，普通消息不再等记录，代价是跨车道先后不保证。不同来源仍并发处理；存储层注释「无锁简化」（单写者）
+- 同一来源会话的转发按到达顺序串行（`_forward_order_locks`，见 6.5）：AstrBot 每条消息事件一个 task，聊天记录展开 / 媒体本地化较慢，不串行化时后到的消息会先入队、先发送。所有节奏模式都保持单桶顺序，`per_message` 下每条消息按自己的到达时刻计时、到点即发（前面的拖久了由后面的跳过等待补上）。不同来源仍并发处理；存储层注释「无锁简化」（单写者）
 - 媒体转发默认不下载（`download_media_before_send=false`），跨设备转发提示找不到文件时才开启；NapCat 等容器场景读不到源端本地路径时依赖 File URL + 文件服务
 - 队列模式下媒体默认按需本地化（`_prepare_chain_for_queue` + `queue_localize_media`，不受 `download_media_before_send` 影响）：auto（默认）下原生转发的记录入队前不下载，其余媒体只拷贝可能失效的本地临时路径 / 远程 URL，已在插件缓存或自带 base64 的跳过；设为 always 恢复「全部本地化」，设为 off 则完全不本地化（最快，但队列延迟后源端临时文件被清理 / URL 过期会导致发送失败，失败后仍走重下与占位兜底）。发送前用文件服务实时注册 URL（NapCat 跨容器 + 短效 token 双重问题）
 - 队列持久化恢复（`_restore_persisted_queue`）在 `initialize()` 中执行，恢复后按 `rule_key` 重算规则级积压计数，上限判断保持有效；无法还原的空条目（旧版未序列化合并转发）从 `queue.json` 清除，避免永久残留
