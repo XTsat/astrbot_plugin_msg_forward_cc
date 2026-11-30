@@ -2573,7 +2573,7 @@ class _PacedQueue(asyncio.Queue):
 
     per_message 节奏模式给每条消息单独记一个「计划发送时刻」（到达时刻 + 间隔），
     worker 需要在不取走条目的前提下知道队首什么时候到点，故提供只读的 head_due()。
-    条目里的 due_at 在入队时写入；重启恢复的条目没有 due_at（按 0 处理＝立即发）。
+    条目里的 due_at 在入队时写入（队列空闲时的第一条记 0＝立即发）。
     """
 
     def head_due(self) -> float:
@@ -2625,8 +2625,9 @@ class MsgForward(star.Star):
         self._queue_wake: asyncio.Event = asyncio.Event()
         # 队列积压按规则归集计数：rule_key → 当前积压条数（入队 +1，worker 取走 -1）
         self._queue_rule_counts: dict[str, int] = {}
-        # 每个队列桶在途的发送任务（桶内串行保序，不同规则之间并行）
-        self._queue_tasks: dict[str, asyncio.Task] = {}
+        # 每个队列桶在途的发送任务集合：finish / start 桶内串行（集合里最多 1 个），
+        # per_message 允许并发（到点就发，不等上一条）；不同规则之间始终并行
+        self._queue_tasks: dict[str, set[asyncio.Task]] = {}
         self._queue_worker_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
         # 队列暂停标志：pause 后 worker 停止消费（积压消息暂不发送），resume 恢复
@@ -2795,7 +2796,7 @@ class MsgForward(star.Star):
     def _migrate_queue_pacing_mode(self) -> None:
         """把已移除的「记录与普通消息分开排队」（independent / split）折算成 per_message。
 
-        第三个选项已换成「每条消息各自计时」，旧值不在新 schema 的 options 里，
+        第三个选项已换成「从实际发出算间隔」，旧值不在新 schema 的 options 里，
         WebUI 下拉框会显示成没选中；启动时改写并保存，避免用户以为配置丢了。
         只改写这两个旧值，其余值（含未知值）保持原样，交给 `_queue_pacing_mode` 兜底。"""
         try:
@@ -2805,7 +2806,7 @@ class MsgForward(star.Star):
             self._conf_set("queue_pacing_mode", "per_message")
             self.config.save_config()
             logger.info(
-                "✅ 队列发送节奏旧选项 independent 已改为 per_message（每条消息各自计时）"
+                "✅ 队列发送节奏旧选项 independent 已改为 per_message（从实际发出算间隔）"
             )
         except Exception as e:
             logger.warning(f"⚠️ 队列发送节奏迁移失败（不影响正常运行）：{e}")
@@ -3919,8 +3920,9 @@ class MsgForward(star.Star):
         """清空当前积压的发送队列，并清理队列媒体缓存"""
         n = self._queue_total_size()
         # 先取消在途发送，避免清空后又把旧条目发出去
-        for task in list(self._queue_tasks.values()):
-            task.cancel()
+        for tasks in list(self._queue_tasks.values()):
+            for task in list(tasks):
+                task.cancel()
         self._queue_tasks.clear()
         for q in self._rule_queues.values():
             while not q.empty():
@@ -4928,12 +4930,15 @@ class MsgForward(star.Star):
     def _queue_pacing_mode(self) -> str:
         """队列发送节奏模式（配置 queue_pacing_mode）：finish / start / per_message。
 
-        finish：间隔从发送完成起算（发完再等，慢记录会把后面整体推后）；
-        start：间隔从开始发送起算，发送耗时不再累加，顺序不变（默认）；
-        per_message：每条消息各自从「事件到达时刻」起算自己的间隔，按到达顺序逐条发；
-               轮到它时若已到点就立刻发（跳过剩余等待），不跟上一条的发送耗时挂钩。
+        finish：间隔从发送完成起算（发完再等满，慢记录会把后面整体推后）；
+        start：间隔从开始发送起算，发送耗时不再累加，顺序不变（默认）；本地重建 /
+               媒体本地化耗时超过间隔时，下一条在它发完后立刻补发；
+        per_message：每条消息从自己的到达时刻起算自己的间隔，**到点就发、不等上一条是否
+               发完**（同一规则可以有多条同时在发）；队列真正空闲（没有积压、没有在途
+               发送、上一条的间隔也已过）时的第一条立即发。上一条发得慢时，后面到点的
+               会先发出去，可能「后发先到」。
         兼容早期写法 legacy（=finish）；independent / split 是已移除的「记录与普通
-        消息分车道」写法，统一折算成 per_message（顺序优先、各自计时）；未知值回退 start。"""
+        消息分车道」写法，统一折算成 per_message；未知值回退 start。"""
         mode = str(self._conf_get("queue_pacing_mode", "start") or "").strip().lower()
         if mode in ("finish", "start", "per_message"):
             return mode
@@ -4948,14 +4953,15 @@ class MsgForward(star.Star):
         return {
             "finish": "排队逐条发，发完再等满间隔",
             "start": "排队逐条发，从开始发送算间隔",
-            "per_message": "每条消息各自计时，到点按顺序发",
+            "per_message": "每条从到达算间隔，到点就发（不等上一条），空闲时首条立即发",
         }.get(self._queue_pacing_mode(), "排队逐条发，从开始发送算间隔")
 
     def _queue_due_at(self, bucket_key: str, q) -> float:
         """某队列桶队首条目的可发送时刻（单调时钟，0 表示立即可发）。
 
-        per_message 模式下时刻记在条目自身（到达 + 间隔），需要窥视队首；
-        其余模式沿用桶级的 _rule_next_send（上一条开始 / 完成时间 + 间隔）。"""
+        per_message 只看条目自身的计划时刻（到达 + 间隔，队列空闲时的第一条记 0），
+        不跟上一条是否发完 / 是否过了间隔挂钩；其余模式用桶级 _rule_next_send
+        （上一条开始 / 完成时间 + 间隔），没有记录就是 0＝立即可发。"""
         if self._queue_pacing_mode() == "per_message":
             head_due = getattr(q, "head_due", None)
             return head_due() if callable(head_due) else 0.0
@@ -4964,9 +4970,9 @@ class MsgForward(star.Star):
     def _queue_next_send_at(self, bucket_key: str, send_started: float, interval: float) -> float:
         """某队列桶下一次可发送时刻（按当前节奏模式计算）。
 
-        finish 按「发送完成 + 间隔」；start 按「开始发送 + 间隔」，发送耗时超过
-        间隔时结束后立即补发；per_message 不用本函数的返回值（由条目自带的
-        due_at 决定，见 _queue_due_at）。"""
+        finish 按「发送完成 + 间隔」；start 按「开始发送 + 间隔」，本地重建 / 发送
+        耗时超过间隔时结束后立即补发；per_message 的条目最早可发时刻由条目自带的
+        due_at 决定（见 _queue_due_at），这里算出的桶级时刻作为相邻两条的下限。"""
         if self._queue_pacing_mode() == "finish":
             try:
                 gap = max(float(interval or 0), 0.0)
@@ -5064,8 +5070,9 @@ class MsgForward(star.Star):
         入队前依次检查两级上限，任一达到即拒绝入队并记录错误：
           1. 全局 queue_max_size —— 所有规则合计的队列总上限；
           2. 规则级 queue_max_size —— 本规则在队列中的独立积压上限（按 rule_key 归集）。
-        per_message 节奏模式下 arrived_at（事件到达时的单调时钟）是本条「计划发送时刻」
-        的起算点：到达时刻 + 间隔；缺省时退回入队时刻，效果等同「入队后再等满间隔」。
+        per_message 节奏模式下每条消息的「计划发送时刻」是「到达时刻 + 间隔」；
+        队列真正空闲（没有积压、没有在途发送、上一条的间隔也已过）时的第一条标记为
+        立即可发，不额外等一个间隔。arrived_at 缺省时退回入队时刻。
         入队后同步持久化到磁盘（queue.json），重启/重载后由 initialize 恢复。"""
         global_max = self._queue_global_max()
         if global_max > 0 and self._queue_total_size() >= global_max:
@@ -5084,19 +5091,25 @@ class MsgForward(star.Star):
                     f"本条消息被丢弃 → {target}。请调大该规则的 queue_max_size 或降低发送频率。"
                 )
                 return
-        # per_message 模式：每条消息各自从「到达时刻 + 间隔」算一个计划发送时刻；
-        # 其余模式由桶级 _rule_next_send 计时，这里记 0（立即可发）
+        # per_message：每条消息各算一个「到达 + 间隔」的计划发送时刻；队列真正空闲
+        # （没有积压、没有在途发送、上一条的间隔也已过）时第一条不等间隔，直接发
         due_at = 0.0
         if self._queue_pacing_mode() == "per_message":
             anchor = arrived_at if arrived_at is not None else time.monotonic()
-            due_at = anchor + max(0, interval)
+            q = self._rule_queues.get(rule_key)
+            idle = (
+                (q is None or q.empty())
+                and not self._has_live_queue_task(rule_key)
+                and self._rule_next_send.get(rule_key, 0.0) <= time.monotonic()
+            )
+            due_at = 0.0 if idle else anchor + max(0, interval)
         uid = secrets.token_hex(8)
         item = {
             "uid": uid,
             "target": target,
             "result": result,
             "interval": max(0, interval),
-            # 本条的独立计时时刻（仅 per_message 使用，0=立即可发）
+            # 本条的计划发送时刻（仅 per_message 使用，0=立即可发）
             "due_at": due_at,
             "sanitized_chain": sanitized_chain,
             "header_text": header_text,
@@ -5241,9 +5254,9 @@ class MsgForward(star.Star):
         头阻塞问题，见 __init__ 中 _rule_queues 注释）。桶内串行保序，
         不同规则之间并行发送、互不阻塞。
 
-        per_message 节奏模式不按上一条的发送时刻计时：每条条目自带「到达 + 间隔」
-        的计划发送时刻，队首到点才发，轮到它时若已经到点就直接发（跳过剩余等待），
-        因此前面拖久了不会把后面的时刻继续往后推。
+        per_message 节奏模式按条目自带的「到达 + 间隔」计划时刻调度，到点就派发，
+        **不等上一条是否发完**（同一个桶允许多条同时在发，因此上一条慢时后面可能先到）；
+        队列真正空闲时的第一条记 due_at=0，立即发。
 
         单条消息发送失败（含异常）只记录日志、不影响后续消息；整体用外层兜底，
         确保 worker 永不因单条消息或意外异常而退出，避免队列永久卡住。"""
@@ -5253,14 +5266,15 @@ class MsgForward(star.Star):
                 while self._queue_paused:
                     await asyncio.sleep(0.5)
                 now = time.monotonic()
-                # 逐规则桶派发：到点且该桶没有在途发送时取一条（桶内串行保序）
+                # 逐规则桶派发：到点才取一条。finish / start 桶内串行（有一条在途就等它），
+                # per_message 不等上一条——到点就发，同一个桶允许多条同时在发。
+                per_message = self._queue_pacing_mode() == "per_message"
                 dispatched = False
                 next_at: float | None = None
                 for bucket_key, q in list(self._rule_queues.items()):
                     if q.empty():
                         continue
-                    in_flight = self._queue_tasks.get(bucket_key)
-                    if in_flight is not None and not in_flight.done():
+                    if not per_message and self._has_live_queue_task(bucket_key):
                         # 这个桶还有一条在发：等它结束（结束时 set 唤醒）再取下一跳
                         continue
                     due = self._queue_due_at(bucket_key, q)
@@ -5269,8 +5283,12 @@ class MsgForward(star.Star):
                         continue
                     item = q.get_nowait()
                     self._dec_queue_count(item.get("rule_key", ""))
-                    self._queue_tasks[bucket_key] = asyncio.create_task(
+                    task = asyncio.create_task(
                         self._send_queue_item(bucket_key, item, now)
+                    )
+                    self._queue_tasks.setdefault(bucket_key, set()).add(task)
+                    task.add_done_callback(
+                        lambda t, k=bucket_key: self._forget_queue_task(k, t)
                     )
                     dispatched = True
                 if dispatched:
@@ -5294,21 +5312,36 @@ class MsgForward(star.Star):
                 logger.error(f"❌ 队列 worker 异常，已恢复继续运行: {e!r}")
                 await asyncio.sleep(1)
 
+    def _has_live_queue_task(self, bucket_key: str) -> bool:
+        """该桶是否还有未结束的发送任务（已结束但回调尚未清理的不算）。"""
+        return any(not t.done() for t in self._queue_tasks.get(bucket_key, ()))
+
+    def _forget_queue_task(self, bucket_key: str, task: asyncio.Task) -> None:
+        """发送任务结束时从桶的在途集合移除；集合空了就把桶键一起删掉。"""
+        tasks = self._queue_tasks.get(bucket_key)
+        if tasks is None:
+            return
+        tasks.discard(task)
+        if not tasks:
+            self._queue_tasks.pop(bucket_key, None)
+
     async def _send_queue_item(self, bucket_key: str, item: dict, send_started: float) -> None:
         """发送某个规则桶里的单条消息，结束后更新该桶的下一次可发送时刻。
 
         失败只记录日志（与旧 worker 一致，单条失败不影响后续消息）；结束时唤醒
         worker，让它立刻取该桶的下一条（或重算最近的到期时刻）。
-        per_message 模式下时刻记在条目自身的 due_at 上，桶级时刻不参与调度。"""
+        per_message 模式下时刻记在条目自身的 due_at 上、且不等上一条发完，桶级时刻
+        不参与调度（同一个桶可以有多条同时在发）。"""
         try:
             await self._send_queued_item(item)
         except Exception as e:
             logger.error(f"❌ 队列发送异常: {e}")
         finally:
-            if self._queue_pacing_mode() != "per_message":
-                self._rule_next_send[bucket_key] = self._queue_next_send_at(
-                    bucket_key, send_started, item.get("interval", 0)
-                )
+            # 三种模式都记一份「上一条开始发送 + 间隔」：finish / start 用它调度，
+            # per_message 只用它判断「队列是否真正空闲」（不参与各自 due_at 的调度）
+            self._rule_next_send[bucket_key] = self._queue_next_send_at(
+                bucket_key, send_started, item.get("interval", 0)
+            )
             self._queue_wake.set()
 
     async def _card_rebuilt_chain_for_queue(
@@ -5903,8 +5936,9 @@ class MsgForward(star.Star):
         if self._queue_worker_task is not None:
             self._queue_worker_task.cancel()
         # 各规则桶的在途发送任务由 worker 派生，worker 取消后需单独收尾
-        for task in list(getattr(self, "_queue_tasks", {}).values()):
-            task.cancel()
+        for tasks in list(getattr(self, "_queue_tasks", {}).values()):
+            for task in list(tasks):
+                task.cancel()
         self._queue_tasks.clear()
         if self._cleanup_task is not None:
             self._cleanup_task.cancel()

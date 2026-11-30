@@ -1,14 +1,15 @@
-"""队列发送节奏：finish（完成计时）/ start（开始计时）/ per_message（每条消息各自计时）。"""
+"""队列发送节奏：finish（完成计时）/ start（开始发送计时）/ per_message（每条到达计时、不等上一条）。"""
 
 from __future__ import annotations
 
 import asyncio
+import time
 
 import main as m
 from astrbot.core.message.components import Forward, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
-from conftest import FakeBot, FakeEvent, make_plugin, make_rule
+from conftest import FakeBot, FakeCtx, FakeEvent, make_plugin, make_rule
 
 
 def _queue_plugin(mode: str = "start", **rule_overrides):
@@ -142,14 +143,15 @@ class TestEnqueueOrder:
 
 
 class TestPerMessagePacing:
-    """per_message：每条消息各自从到达时刻计时，单车道保序，到点即发。"""
+    """per_message：每条按「到达 + 间隔」各自定时，到点就发，不等上一条发完。"""
 
     def test_mode_and_label(self):
         p = make_plugin({"queue": {"queue_pacing_mode": "per_message"}})
         assert p._queue_pacing_mode() == "per_message"
-        assert "每条消息" in p._queue_pacing_label()
+        assert "到达" in p._queue_pacing_label()
 
-    def test_due_at_is_arrival_plus_interval(self, tmp_path):
+    def test_idle_first_item_is_immediate(self, tmp_path):
+        # 队列空闲时的第一条不等间隔，直接发
         p = _queue_plugin("per_message")
         p.queue_file = tmp_path / "queue.json"
         chain = [Plain(text="hi")]
@@ -157,12 +159,36 @@ class TestPerMessagePacing:
             "qq-main:GroupMessage:222", MessageEventResult(chain=chain), 90,
             chain, "", False, False, None, rule_key="rk", arrived_at=100.0,
         )
+        assert p._rule_queues["rk"].head_due() == 0.0
+
+    def test_later_item_uses_arrival_plus_interval(self, tmp_path):
+        p = _queue_plugin("per_message")
+        p.queue_file = tmp_path / "queue.json"
+        chain = [Plain(text="hi")]
+        p._enqueue_send(
+            "qq-main:GroupMessage:222", MessageEventResult(chain=chain), 90,
+            chain, "", False, False, None, rule_key="rk", arrived_at=100.0,
+        )
+        p._enqueue_send(
+            "qq-main:GroupMessage:222", MessageEventResult(chain=chain), 90,
+            chain, "", False, False, None, rule_key="rk", arrived_at=101.0,
+        )
         q = p._rule_queues["rk"]
-        assert isinstance(q, m._PacedQueue)
-        assert q.head_due() == 190.0
+        assert q.head_due() == 0.0
+        q.get_nowait()
+        assert q.head_due() == 191.0
+
+    def test_due_at_is_only_the_item_due(self):
+        # per_message 的 due 只取条目自己的计划时刻，不看桶级时刻
+        p = _queue_plugin("per_message")
+        q = p._rule_queue("rk")
+        q.put_nowait({"due_at": 190.0, "interval": 90, "rule_key": "rk"})
+        assert p._queue_due_at("rk", q) == 190.0
+        p._rule_next_send["rk"] = 250.0
+        assert p._queue_due_at("rk", q) == 190.0
 
     def test_does_not_split_record_and_normal(self, tmp_path):
-        # 顺序优先：记录与普通消息仍进同一个桶，队首永远是先到的那条
+        # 记录与普通消息仍在同一个队列里，按到达顺序排队
         p = _queue_plugin("per_message")
         p.queue_file = tmp_path / "queue.json"
         p._enqueue_send(
@@ -175,7 +201,6 @@ class TestPerMessagePacing:
         )
         assert set(p._rule_queues) == {"rk"}
         assert p._rule_queues["rk"].qsize() == 2
-        assert p._rule_queues["rk"].head_due() == 190.0
 
 
 def _paced_plugin(mode: str = "per_message"):
@@ -187,23 +212,24 @@ def _paced_plugin(mode: str = "per_message"):
     p._queue_paused = False
     p._queue_rule_counts = {}
     p._queue_wake = asyncio.Event()
+    p._queue_tasks = {}
     return p
 
 
-async def test_forward_message_sets_due_from_event_arrival(tmp_path):
-    """完整入口：入队时刻约为「事件到达 + 间隔」，不受展开/等锁耗时影响。"""
-    p = _queue_plugin("per_message")
-    p.queue_file = tmp_path / "queue.json"
-    before = asyncio.get_running_loop().time()
-    await p.forward_message(FakeEvent([Plain(text="hi")]))
-    after = asyncio.get_running_loop().time()
-    assert len(p._rule_queues) == 1
-    due = next(iter(p._rule_queues.values())).head_due()
-    assert before + 5 <= due <= after + 5
+class TimedCtx(FakeCtx):
+    """记录每次 send_message 的单调时刻，用来断言队列节奏。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent_at: list[float] = []
+
+    async def send_message(self, target: str, result) -> None:
+        self.sent_at.append(time.monotonic())
+        await super().send_message(target, result)
 
 
-async def test_per_message_sends_due_items_in_order_without_extra_wait():
-    """两条都已到点：按入队顺序连着发，不额外等一个间隔。"""
+async def test_first_queued_message_sends_immediately():
+    """队首条目 due_at=0（空闲首条）时立即发。"""
     p = _paced_plugin()
     sent: list[str] = []
 
@@ -211,21 +237,17 @@ async def test_per_message_sends_due_items_in_order_without_extra_wait():
         sent.append(item["uid"])
 
     p._send_queued_item = fake_send
-    past = asyncio.get_running_loop().time() - 1
-    p._rule_queues["rk"].put_nowait({"uid": "a", "interval": 90, "rule_key": "rk", "due_at": past})
-    p._rule_queues["rk"].put_nowait({"uid": "b", "interval": 90, "rule_key": "rk", "due_at": past})
+    p._rule_queues["rk"].put_nowait({"uid": "a", "interval": 90, "rule_key": "rk", "due_at": 0.0})
 
     task = asyncio.create_task(p._queue_worker())
     try:
-        await _wait_until(lambda: len(sent) == 2)
+        await _wait_until(lambda: sent == ["a"], timeout=0.5)
     finally:
         task.cancel()
 
-    assert sent == ["a", "b"]
 
-
-async def test_per_message_waits_until_own_due():
-    """没到点的条目不提前发；到点后按顺序发。"""
+async def test_item_waits_until_its_own_due():
+    """没到自己的计划时刻不发；到点后按顺序发。"""
     p = _paced_plugin()
     sent: list[str] = []
 
@@ -247,24 +269,98 @@ async def test_per_message_waits_until_own_due():
         task.cancel()
 
 
-async def test_per_message_overdue_after_slow_send_fires_immediately():
-    """上一条发得久、后面已到点：发完立刻补发，不再多等一个间隔（跳过等待）。"""
+async def test_per_message_does_not_wait_for_previous_send():
+    """核心区别：到点就发，哪怕上一条还没发完（同一个桶可以同时在发）。"""
     p = _paced_plugin()
-    sent: list[str] = []
+    loop = asyncio.get_running_loop()
+    starts: list[tuple[str, float]] = []
 
     async def fake_send(item):
-        sent.append(item["uid"])
-        await asyncio.sleep(0.1)
+        starts.append((item["uid"], loop.time()))
+        if item["uid"] == "a":
+            await asyncio.sleep(0.3)   # 模拟上一条发送/本地重建很慢
 
     p._send_queued_item = fake_send
-    past = asyncio.get_running_loop().time() - 1
-    p._rule_queues["rk"].put_nowait({"uid": "a", "interval": 90, "rule_key": "rk", "due_at": past})
-    p._rule_queues["rk"].put_nowait({"uid": "b", "interval": 90, "rule_key": "rk", "due_at": past})
+    now = loop.time()
+    p._rule_queues["rk"].put_nowait({"uid": "a", "interval": 90, "rule_key": "rk", "due_at": now})
+    p._rule_queues["rk"].put_nowait({"uid": "b", "interval": 90, "rule_key": "rk", "due_at": now + 0.1})
 
     task = asyncio.create_task(p._queue_worker())
     try:
-        await _wait_until(lambda: len(sent) == 2, timeout=1.0)
+        await _wait_until(lambda: len(starts) == 2, timeout=1.0)
     finally:
         task.cancel()
 
-    assert sent == ["a", "b"]
+    a_start = next(t for uid, t in starts if uid == "a")
+    b_start = next(t for uid, t in starts if uid == "b")
+    assert b_start < a_start + 0.25, "b 应在自己的到点时刻发出，不等 a 发完"
+
+
+async def test_start_mode_waits_for_previous_send():
+    """对照：start 桶内串行，上一条没发完不会发下一条。"""
+    p = _paced_plugin("start")
+    loop = asyncio.get_running_loop()
+    starts: list[tuple[str, float]] = []
+
+    async def fake_send(item):
+        starts.append((item["uid"], loop.time()))
+        if item["uid"] == "a":
+            await asyncio.sleep(0.3)
+
+    p._send_queued_item = fake_send
+    p._rule_queues["rk"].put_nowait({"uid": "a", "interval": 0.05, "rule_key": "rk"})
+    p._rule_queues["rk"].put_nowait({"uid": "b", "interval": 0.05, "rule_key": "rk"})
+
+    task = asyncio.create_task(p._queue_worker())
+    try:
+        await _wait_until(lambda: len(starts) == 2, timeout=1.0)
+    finally:
+        task.cancel()
+
+    a_start = next(t for uid, t in starts if uid == "a")
+    b_start = next(t for uid, t in starts if uid == "b")
+    assert b_start >= a_start + 0.25, "start 应等上一条发完再发下一条"
+
+
+async def test_queue_first_message_sends_immediately(tmp_path):
+    """完整入口：队列空闲时第一条不等间隔，入队后立刻发。"""
+    ctx = TimedCtx()
+    p = make_plugin(
+        {
+            "rules": [make_rule(queue_interval_seconds=1)],
+            "queue": {"queue_enabled": True, "queue_pacing_mode": "per_message"},
+        },
+        ctx=ctx,
+    )
+    p.queue_file = tmp_path / "queue.json"
+    task = asyncio.create_task(p._queue_worker())
+    try:
+        started = time.monotonic()
+        await p.forward_message(FakeEvent([Plain(text="hi")]))
+        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=1.0)
+        assert ctx.sent_at[0] - started < 0.5, "首条应立即发出，不等一个间隔"
+    finally:
+        task.cancel()
+
+
+async def test_queue_second_message_waits_its_own_due(tmp_path):
+    """完整入口：第二条按自己的「到达 + 间隔」发。"""
+    ctx = TimedCtx()
+    p = make_plugin(
+        {
+            "rules": [make_rule(queue_interval_seconds=1)],
+            "queue": {"queue_enabled": True, "queue_pacing_mode": "per_message"},
+        },
+        ctx=ctx,
+    )
+    p.queue_file = tmp_path / "queue.json"
+    task = asyncio.create_task(p._queue_worker())
+    try:
+        await p.forward_message(FakeEvent([Plain(text="hi")]))
+        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=1.0)
+        await p.forward_message(FakeEvent([Plain(text="hi again")]))
+        await _wait_until(lambda: len(ctx.sent_at) == 2, timeout=2.0)
+        gap = ctx.sent_at[1] - ctx.sent_at[0]
+        assert gap >= 0.9, f"第二条应在自己到达约一个间隔后发出，实际 {gap:.3f}s"
+    finally:
+        task.cancel()
