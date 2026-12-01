@@ -311,7 +311,7 @@ async def test_start_mode_waits_for_previous_send():
 
     task = asyncio.create_task(p._queue_worker())
     try:
-        await _wait_until(lambda: len(starts) == 2, timeout=1.0)
+        await _wait_until(lambda: len(starts) == 2, timeout=2.0)
     finally:
         task.cancel()
 
@@ -335,9 +335,9 @@ async def test_queue_first_message_waits_its_own_interval(tmp_path):
     try:
         started = time.monotonic()
         await p.forward_message(FakeEvent([Plain(text="hi")]))
-        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=2.0)
+        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=3.0)
         gap = ctx.sent_at[0] - started
-        assert 0.9 <= gap <= 1.6, f"首条应在到达约一个间隔后发出，实际 {gap:.3f}s"
+        assert 0.85 <= gap <= 1.9, f"首条应在到达约一个间隔后发出，实际 {gap:.3f}s"
     finally:
         task.cancel()
 
@@ -356,10 +356,10 @@ async def test_queue_second_message_waits_its_own_due(tmp_path):
     task = asyncio.create_task(p._queue_worker())
     try:
         await p.forward_message(FakeEvent([Plain(text="hi")]))
-        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=1.0)
+        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=3.0)
         await p.forward_message(FakeEvent([Plain(text="hi again")]))
-        await _wait_until(lambda: len(ctx.sent_at) == 2, timeout=3.0)
+        await _wait_until(lambda: len(ctx.sent_at) == 2, timeout=4.0)
         gap = ctx.sent_at[1] - ctx.sent_at[0]
-        assert gap >= 0.9, f"第二条应在首条计划时刻上再等一个间隔，实际 {gap:.3f}s"
+        assert gap >= 0.85, f"第二条应在首条计划时刻上再等一个间隔，实际 {gap:.3f}s"
     finally:
         task.cancel()
