@@ -2571,10 +2571,10 @@ class MsgForwardStore:
 class _PacedQueue(asyncio.Queue):
     """发送队列桶：普通 asyncio.Queue，额外提供队首条目的计划发送时刻。
 
-    per_message 节奏模式给每条消息记一个「计划发送时刻」，按「上一条的计划时刻 + 间隔」
-    累加（首条 = 到达 + 间隔）；worker 需要在不取走条目的前提下知道队首什么时候到点，
-    故提供只读的 head_due()。时刻在入队时就定下来，之后重建 / 发送耗时多久都不改它；
-    重启恢复的条目记 0（立即可发）。
+    per_message 节奏模式给每条消息记一个「计划发送时刻」：队列空闲满一个间隔时取到达
+    时刻（直接发），否则取「上一条的计划时刻 + 间隔」。worker 需要在不取走条目的前提下
+    知道队首什么时候到点，故提供只读的 head_due()。时刻入队时定下来，之后重建 / 发送
+    耗时多久都不改它；重启恢复的条目记 0（立即可发）。
     """
 
     def __init__(self, maxsize: int = 0) -> None:
@@ -4939,9 +4939,9 @@ class MsgForward(star.Star):
         finish：间隔从发送完成起算（发完再等满，慢记录会把后面整体推后）；
         start：间隔从开始发送起算，发送耗时不再累加，顺序不变（默认）；本地重建 /
                媒体本地化耗时超过间隔时，下一条在它发完后立刻补发；
-        per_message：计划发送时刻按「上一条的计划时刻 + 间隔」累加（首条 = 到达 + 间隔），
-               即同一条规则连发时 90s、180s、270s…；时刻在入队时定死，本地重建 / 发送
-               耗时多久都不会改它，桶内仍逐条串行（顺序不变）。
+        per_message：队列空闲满一个间隔时直接发（单条、久违的一条都是立即发），否则等到
+               「上一条计划时刻 + 间隔」，连发时即 90s、180s、270s…；时刻入队时定死，
+               本地重建 / 发送多久都不改它，桶内仍逐条串行（顺序不变）。
         兼容早期写法 legacy（=finish）；independent / split 是已移除的「记录与普通
         消息分车道」写法，统一折算成 per_message；未知值回退 start。"""
         mode = str(self._conf_get("queue_pacing_mode", "start") or "").strip().lower()
@@ -4958,7 +4958,7 @@ class MsgForward(star.Star):
         return {
             "finish": "排队逐条发，发完再等满间隔",
             "start": "排队逐条发，从开始发送算间隔",
-            "per_message": "按间隔累加排期：首条到达+间隔，之后每条再+间隔",
+            "per_message": "空闲满一个间隔直接发，否则每条按间隔累加等",
         }.get(self._queue_pacing_mode(), "排队逐条发，从开始发送算间隔")
 
     def _queue_due_at(self, bucket_key: str, q) -> float:
@@ -5075,9 +5075,9 @@ class MsgForward(star.Star):
         入队前依次检查两级上限，任一达到即拒绝入队并记录错误：
           1. 全局 queue_max_size —— 所有规则合计的队列总上限；
           2. 规则级 queue_max_size —— 本规则在队列中的独立积压上限（按 rule_key 归集）。
-        per_message 节奏模式下每条消息的「计划发送时刻」= max(到达时刻, 上一条的计划时刻)
-        + 间隔，也就是同一条规则连发时按 90s、180s、270s… 逐条排下去；时刻在入队时算好，
-        之后重建 / 发送耗时多久都不改。arrived_at 缺省时退回入队时刻。
+        per_message 节奏模式下每条消息的「计划发送时刻」：队列空闲满一个间隔时取到达时刻
+        （直接发），否则 = max(到达时刻, 上一条计划时刻 + 间隔)；连发时即 90s、180s、
+        270s…。时刻入队时算好，之后重建 / 发送耗时多久都不改。arrived_at 缺省时退回入队时刻。
         入队后同步持久化到磁盘（queue.json），重启/重载后由 initialize 恢复。"""
         global_max = self._queue_global_max()
         if global_max > 0 and self._queue_total_size() >= global_max:
@@ -5096,14 +5096,19 @@ class MsgForward(star.Star):
                     f"本条消息被丢弃 → {target}。请调大该规则的 queue_max_size 或降低发送频率。"
                 )
                 return
-        # per_message：计划发送时刻按「上一条的计划时刻 + 间隔」累加（首条 = 到达 + 间隔），
-        # 也就是同一条规则连发时 90s、180s、270s…；时刻在入队时就定死，之后本地重建 /
-        # 发送耗时多久都不会改它（只会让实际发出晚于计划时刻，顺序不变）
+        # per_message：队列空闲满一个间隔（距上一条够久 / 还没发过）时这一条直接发；
+        # 否则等到「上一条计划时刻 + 间隔」。计划时刻入队时定死，连发时就是 90s、180s、
+        # 270s…；本地重建 / 发送慢只影响实际发出，不会把已排好的时刻继续推后
         due_at = 0.0
         if self._queue_pacing_mode() == "per_message":
             anchor = arrived_at if arrived_at is not None else time.monotonic()
             q = self._rule_queue(rule_key)
-            due_at = max(anchor, q.last_due) + max(0, interval)
+            prev = q.last_due
+            due_at = (
+                anchor
+                if prev <= 0.0
+                else max(anchor, prev + max(0, interval))
+            )
             q.last_due = due_at
         uid = secrets.token_hex(8)
         item = {
@@ -5256,8 +5261,8 @@ class MsgForward(star.Star):
         头阻塞问题，见 __init__ 中 _rule_queues 注释）。桶内串行保序，
         不同规则之间并行发送、互不阻塞。
 
-        per_message 节奏模式按条目自带的计划时刻（入队时按「上一条的计划 + 间隔」累加）
-        调度，到点就派发；桶内仍逐条串行，因此实际发出不会早于计划时刻、顺序不变。
+        per_message 节奏模式按条目自带的计划时刻（入队时算好：空闲满一个间隔则立即发，
+        否则 = 上一条计划时刻 + 间隔）调度，到点就派发；桶内仍逐条串行，顺序不变。
 
         单条消息发送失败（含异常）只记录日志、不影响后续消息；整体用外层兜底，
         确保 worker 永不因单条消息或意外异常而退出，避免队列永久卡住。"""

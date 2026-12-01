@@ -282,7 +282,7 @@ AstrBot 插件有两种主流架构风格——**单文件**（逻辑集中、�
 | 队列媒体缓存保留时间（小时） | `queue_media_retention_hours` | int, 24 | 0=默认 24；重启时自动清理全部缓存 |
 | 发送队列总长度上限 | `queue_max_size` | int, 0 | **全部规则合计**的队列积压上限，0=不限制；与规则级独立上限同时生效（先判总上限、再判规则级） |
 | 队列媒体本地化 | `queue_localize_media` | string, auto | auto=原生转发的记录入队前不下载（发送时由协议端搬运，用不到重建链），其余媒体只拷贝可能失效的本地临时路径 / 远程 URL，自带 base64 与已在缓存的跳过；always=全部本地化（回退链最稳）；off=不本地化（最快，队列延迟后源文件被清理可能导致发送失败，失败后仍有重下/占位兜底） |
-| 队列发送节奏 | `queue_pacing_mode` | string, start | finish=上一条发送完成 + 间隔（含本地重建 / 发送 / 降级重试耗时，慢记录把后面整体推后；桶内逐条串行；空闲时第一条立即发）；start=上一条开始发送（worker 派发）+ 间隔，它耗时超过间隔时下一条在它发完后立即补发（桶内逐条串行；空闲时第一条立即发）；per_message=**按间隔累加排期**：`due = max(到达时刻, 上一条的计划时刻) + 间隔`（首条即 到达 + 间隔），同一条规则连发即 90s、180s、270s…；计划时刻在入队时定死（`_PacedQueue.last_due`），重建 / 发送耗时多久都不改它，桶内仍逐条串行（顺序不变）；兼容早期别名 legacy（=finish）与已移除的 independent / split（都折算成 per_message） |
+| 队列发送节奏 | `queue_pacing_mode` | string, start | finish=上一条发送完成 + 间隔（含本地重建 / 发送 / 降级重试耗时，慢记录把后面整体推后；桶内逐条串行；空闲时第一条立即发）；start=上一条开始发送（worker 派发）+ 间隔，它耗时超过间隔时下一条在它发完后立即补发（桶内逐条串行；空闲时第一条立即发）；per_message=**队列空闲满一个间隔时直接发**（从没发过、或距上一条已够久），否则 `due = max(到达时刻, 上一条计划时刻 + 间隔)`，连发即 90s、180s、270s…；计划时刻入队时定死（`_PacedQueue.last_due`），重建 / 发送耗时多久都不改它，桶内仍逐条串行（顺序不变）；兼容早期别名 legacy（=finish）与已移除的 independent / split（都折算成 per_message） |
 | 发送媒体前先下载到本地 | `download_media_before_send` | bool, false | 跨设备转发提示找不到文件时才开启 |
 | 转发聊天记录时保留原始发送时间 | `forward_keep_time` | bool, true | 关闭则聊天记录里每条消息显示为转发时的时间 |
 | 合并记录的发送方式 | `forward_send_mode` | string, auto | auto=自动（能原生就原生，含可还原卡片时改走重建还原）/ native=优先原生（不因卡片改走重建）/ rebuild=优先重建（逐条重写，卡片尽量还原）；旧开关 `forward_native_relay` / `forward_card_auto_rebuild` 升级时自动折算 |
@@ -445,20 +445,20 @@ async def cmd_queue_status(self, event: AstrMessageEvent):
 
 **队列模式下的冷却（有意设计，非 bug）**：队列分支先于冷却检查 `continue`，冷却判断与写入只在即时发送路径执行、后台 worker 不读 `_cooldowns`，因此规则同时配置冷却与队列间隔时冷却**实际失效**，只有队列间隔在限流；`_cooldown_ignored(rule)` 判定（`queue_enabled` 开启且规则队列间隔 > 0），`_format_rules` / `cmd_filter_list` 显示 `❄失效(队列中)` / `❄Ns（队列中失效）` 标记，`forward_message` 按 `_cooldown_warned`（rule_key 去重）只告警一次。
 
-**队列 worker（`_queue_worker` / `_send_queue_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶，worker 只做派发；三种模式桶内都逐条串行（同一时刻最多一个在途发送，`_queue_tasks` 按桶记录在途任务集合），不同规则之间始终并行。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）、per_message 按条目自带的 `due_at`（入队时按「上一条的计划时刻 + 间隔」累加、首条 = 到达 + 间隔，`_queue_due_at` + `_PacedQueue.head_due`）派发，到点就发；桶内仍逐条串行，因此实际发出只会晚于计划、不会早，顺序不变；`_rule_next_send` 对 per_message 不参与调度。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
+**队列 worker（`_queue_worker` / `_send_queue_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶，worker 只做派发；三种模式桶内都逐条串行（同一时刻最多一个在途发送，`_queue_tasks` 按桶记录在途任务集合），不同规则之间始终并行。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）、per_message 按条目自带的 `due_at`（入队时算好：队列空闲满一个间隔则取到达时刻直接发，否则取「上一条计划时刻 + 间隔」，`_queue_due_at` + `_PacedQueue.head_due`）派发；桶内仍逐条串行，因此实际发出只会晚于计划、不会早，顺序不变；`_rule_next_send` 对 per_message 不参与调度。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
 
 **三种节奏的实际发出时刻（间隔 1s、每条发送调用很快时实测；三种都桶内串行）**：
 
 | 场景 | finish | start | per_message |
 |---|---|---|---|
-| 队列空闲来一条 | 0s | 0s | 1.0s |
-| 两条紧随到达（0s / 0.05s） | 0s、1.0s | 0s、1.0s | 1.0s、2.0s |
-| 三条连发（0s / 0.2s / 0.4s） | 0s、1.0s、2.0s | 0s、1.0s、2.0s | 1.0s、2.0s、3.0s |
-| 上一条发出后 0.5s 又来一条 | 0s、1.0s | 0s、1.0s | 1.0s、2.0s |
-| 空闲 3s 后来一条 | 0s、3.0s | 0s、3.0s | 1.0s、4.0s |
-| 首条本地重建 1.5s（> 1s）、第二条 0.05s 到 | 1.5s、2.5s | 1.5s、1.5s | 2.5s、2.5s |
+| 队列空闲来一条 | 0s | 0s | 0s |
+| 两条紧随到达（0s / 0.05s） | 0s、1.0s | 0s、1.0s | 0s、1.0s |
+| 三条连发（0s / 0.2s / 0.4s） | 0s、1.0s、2.0s | 0s、1.0s、2.0s | 0s、1.0s、2.0s |
+| 上一条发出后 0.5s 又来一条 | 0s、1.0s | 0s、1.0s | 0s、1.0s |
+| 空闲 3s 后来一条 | 0s、3.0s | 0s、3.0s | 0s、3.0s |
+| 首条本地重建 1.5s（> 1s）、第二条 0.05s 到 | 1.5s、2.5s | 1.5s、1.5s | 1.5s、1.5s |
 
-finish 与 start 只在「上一条发送任务本身耗时超过间隔」时不同：finish 会把这段耗时额外叠加一个间隔（下一条被推后），start 则在它发完后立即补发；两者桶内逐条串行、顺序有保证，队列空闲时第一条立即发。per_message 按间隔累加排期（首条也等满一个间隔），计划时刻入队时定死，重建 / 发送慢只会让实际发出晚于计划（表最后一行：第二条计划 2.0s，被首条占住到 2.5s 才发），不会打乱已排好的时刻。
+finish 与 start 只在「上一条发送任务本身耗时超过间隔」时不同：finish 会把这段耗时额外叠加一个间隔（下一条被推后），start 则在它发完后立即补发。per_message 与它们的分界在「间隔从哪算」：它按计划时刻累加（空闲满一个间隔时直接发），计划时刻入队时定死，重建 / 发送慢只会让实际发出晚于计划，不会打乱已排好的间隔。
 
 ### 6.6 过滤系统
 
@@ -919,7 +919,7 @@ README 的读者是**插件使用者**（服务器管理员、群成员），不
 - 绑定流程：`add` 生成码 → 目标会话 `bind`，绑定码一次性（pop 即删），未绑定的码存在 pending.json
 - `bind`/`bindraw` 创建的规则自动带 `__template_key: "rule"`（WebUI 正确渲染模板列表）与 `remark` 编号（`规则 #N`）
 - 冷却表是纯内存的，重启后冷却状态丢失（不持久化）
-- 同一来源会话的转发按到达顺序串行（`_forward_order_locks`，见 6.5）：AstrBot 每条消息事件一个 task，聊天记录展开 / 媒体本地化较慢，不串行化时后到的消息会先入队、先发送。三种模式入队顺序一致；`finish` / `start` 桶内逐条串行、顺序有保证，`per_message` 按间隔累加排期（首条也等满一个间隔），三种模式桶内都逐条串行。不同来源仍并发处理；存储层注释「无锁简化」（单写者）
+- 同一来源会话的转发按到达顺序串行（`_forward_order_locks`，见 6.5）：AstrBot 每条消息事件一个 task，聊天记录展开 / 媒体本地化较慢，不串行化时后到的消息会先入队、先发送。三种模式入队顺序一致；`finish` / `start` 桶内逐条串行、顺序有保证，`per_message` 空闲满一个间隔时直接发、否则按间隔累加等，三种模式桶内都逐条串行。不同来源仍并发处理；存储层注释「无锁简化」（单写者）
 - 媒体转发默认不下载（`download_media_before_send=false`），跨设备转发提示找不到文件时才开启；NapCat 等容器场景读不到源端本地路径时依赖 File URL + 文件服务
 - 队列模式下媒体默认按需本地化（`_prepare_chain_for_queue` + `queue_localize_media`，不受 `download_media_before_send` 影响）：auto（默认）下原生转发的记录入队前不下载，其余媒体只拷贝可能失效的本地临时路径 / 远程 URL，已在插件缓存或自带 base64 的跳过；设为 always 恢复「全部本地化」，设为 off 则完全不本地化（最快，但队列延迟后源端临时文件被清理 / URL 过期会导致发送失败，失败后仍走重下与占位兜底）。发送前用文件服务实时注册 URL（NapCat 跨容器 + 短效 token 双重问题）
 - 队列持久化恢复（`_restore_persisted_queue`）在 `initialize()` 中执行，恢复后按 `rule_key` 重算规则级积压计数，上限判断保持有效；无法还原的空条目（旧版未序列化合并转发）从 `queue.json` 清除，避免永久残留

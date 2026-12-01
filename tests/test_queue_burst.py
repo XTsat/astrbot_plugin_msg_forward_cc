@@ -85,8 +85,16 @@ async def test_slow_send_still_keeps_order_and_gap():
         assert sent == sorted(sent), f"{mode} 顺序错乱：{sent}"
 
 
-async def test_per_message_first_item_waits_interval():
-    """per_message 的首条也要等满间隔，不是立即发。"""
+async def test_per_message_idle_first_item_is_immediate():
+    """per_message：队列空闲时首条直接发（满一个间隔没发过东西）。"""
     sent = await _run_burst("per_message", count=1, gap=0.0, interval=0.3)
     assert len(sent) == 1
-    assert sent[0] >= 0.25, f"首条没有等满间隔：{sent}"
+    assert sent[0] <= 0.1, f"空闲首条应当直接发：{sent}"
+
+
+async def test_per_message_waits_when_previous_send_is_recent():
+    """per_message：上一条刚发过、还没满一个间隔时，下一条要等到点。"""
+    sent = await _run_burst("per_message", count=2, gap=0.05, interval=0.5)
+    assert len(sent) == 2, f"只发出 {len(sent)} 条：{sent}"
+    assert sent[0] <= 0.1, f"首条应直接发：{sent}"
+    assert sent[1] - sent[0] >= 0.4, f"第二条应等到满一个间隔：{sent}"

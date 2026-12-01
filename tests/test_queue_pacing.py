@@ -148,10 +148,10 @@ class TestPerMessagePacing:
     def test_mode_and_label(self):
         p = make_plugin({"queue": {"queue_pacing_mode": "per_message"}})
         assert p._queue_pacing_mode() == "per_message"
-        assert "到达" in p._queue_pacing_label()
+        assert "间隔" in p._queue_pacing_label()
 
-    def test_first_item_is_arrival_plus_interval(self, tmp_path):
-        # 第一条也要等满自己的间隔：到达 + 90
+    def test_idle_first_item_sends_immediately(self, tmp_path):
+        # 队列空闲（还没发过）时第一条直接发
         p = _queue_plugin("per_message")
         p.queue_file = tmp_path / "queue.json"
         chain = [Plain(text="hi")]
@@ -159,7 +159,7 @@ class TestPerMessagePacing:
             "qq-main:GroupMessage:222", MessageEventResult(chain=chain), 90,
             chain, "", False, False, None, rule_key="rk", arrived_at=100.0,
         )
-        assert p._rule_queues["rk"].head_due() == 190.0
+        assert p._rule_queues["rk"].head_due() == 100.0
 
     def test_later_item_accumulates_interval(self, tmp_path):
         p = _queue_plugin("per_message")
@@ -174,9 +174,9 @@ class TestPerMessagePacing:
             chain, "", False, False, None, rule_key="rk", arrived_at=101.0,
         )
         q = p._rule_queues["rk"]
-        assert q.head_due() == 190.0      # 首条：100 + 90
+        assert q.head_due() == 100.0      # 首条：空闲，直接发
         q.get_nowait()
-        assert q.head_due() == 280.0      # 第二条在上一条计划时刻上再 +90（累加）
+        assert q.head_due() == 190.0      # 第二条：上一条计划时刻 100 + 90
 
     def test_due_at_is_only_the_item_due(self):
         # per_message 的 due 只取条目自己的计划时刻，不看桶级时刻
@@ -320,8 +320,8 @@ async def test_start_mode_waits_for_previous_send():
     assert b_start >= a_start + 0.25, "start 应等上一条发完再发下一条"
 
 
-async def test_queue_first_message_waits_its_own_interval(tmp_path):
-    """完整入口：首条 = 到达 + 间隔，不立即发。"""
+async def test_queue_idle_first_message_sends_immediately(tmp_path):
+    """完整入口：队列空闲时首条直接发，不等一个间隔。"""
     ctx = TimedCtx()
     p = make_plugin(
         {
@@ -335,9 +335,9 @@ async def test_queue_first_message_waits_its_own_interval(tmp_path):
     try:
         started = time.monotonic()
         await p.forward_message(FakeEvent([Plain(text="hi")]))
-        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=3.0)
+        await _wait_until(lambda: len(ctx.sent_at) == 1, timeout=2.0)
         gap = ctx.sent_at[0] - started
-        assert 0.85 <= gap <= 1.9, f"首条应在到达约一个间隔后发出，实际 {gap:.3f}s"
+        assert gap < 0.5, f"首条应立即发出，实际 {gap:.3f}s"
     finally:
         task.cancel()
 
@@ -360,6 +360,6 @@ async def test_queue_second_message_waits_its_own_due(tmp_path):
         await p.forward_message(FakeEvent([Plain(text="hi again")]))
         await _wait_until(lambda: len(ctx.sent_at) == 2, timeout=4.0)
         gap = ctx.sent_at[1] - ctx.sent_at[0]
-        assert gap >= 0.85, f"第二条应在首条计划时刻上再等一个间隔，实际 {gap:.3f}s"
+        assert gap >= 0.85, f"第二条应在首条之后等满一个间隔，实际 {gap:.3f}s"
     finally:
         task.cancel()
