@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import astrbot_plugin_msg_forward_cc.core.queue as queue_mod
+
 import asyncio
 
-import main as m
 
 from conftest import make_plugin, make_rule
 
@@ -12,19 +13,19 @@ from conftest import make_plugin, make_rule
 class TestNextSendAt:
     def test_fast_send_keeps_interval_from_start(self):
         # 发送只用 0.5s，间隔 90s → 下一条在开始后 90s，而不是 90.5s
-        assert m._next_send_at(100.0, 90, 100.5) == 190.0
+        assert queue_mod._next_send_at(100.0, 90, 100.5) == 190.0
 
     def test_slow_send_does_not_stack(self):
         # 记录重建 / 上传用了 30s，间隔 90s → 下一条仍在开始后 90s
-        assert m._next_send_at(100.0, 90, 130.0) == 190.0
+        assert queue_mod._next_send_at(100.0, 90, 130.0) == 190.0
 
     def test_send_longer_than_interval_catches_up(self):
         # 发送耗时超过间隔 → 不额外等待，结束后立即补发
-        assert m._next_send_at(100.0, 90, 220.0) == 220.0
+        assert queue_mod._next_send_at(100.0, 90, 220.0) == 220.0
 
     def test_zero_or_invalid_interval(self):
-        assert m._next_send_at(100.0, 0, 100.2) == 100.2
-        assert m._next_send_at(100.0, "bad", 100.2) == 100.2
+        assert queue_mod._next_send_at(100.0, 0, 100.2) == 100.2
+        assert queue_mod._next_send_at(100.0, "bad", 100.2) == 100.2
 
 
 async def test_worker_uses_next_send_at(monkeypatch):
@@ -49,7 +50,7 @@ async def test_worker_uses_next_send_at(monkeypatch):
 
     called: list[tuple] = []
     monkeypatch.setattr(
-        m, "_next_send_at", lambda start, interval, now: called.append((start, interval)) or 0.0
+        queue_mod, "_next_send_at", lambda start, interval, now: called.append((start, interval)) or 0.0
     )
 
     task = asyncio.create_task(p._queue_worker())

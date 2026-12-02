@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import astrbot_plugin_msg_forward_cc.main as m
+import astrbot_plugin_msg_forward_cc.core.queue as queue_mod
+
 import asyncio
 
-import main as m
 from conftest import make_plugin, make_rule
 
 
@@ -17,7 +19,7 @@ def _plugin(mode: str) -> m.MsgForward:
     p = make_plugin(
         {"rules": [make_rule()], "queue": {"queue_pacing_mode": mode}}
     )
-    p._rule_queues = {"rk": m._PacedQueue()}
+    p._rule_queues = {"rk": queue_mod._PacedQueue()}
     p._rule_next_send = {}
     p._queue_wake = asyncio.Event()
     p._queue_paused = False

@@ -1,7 +1,7 @@
 # AGENTS.md — astrbot_plugin_msg_forward_cc（跨平台消息转发）
 
 > 本文件是任何 AI 编码代理（agent）进入本项目时的**必读入口**：身份、必须遵守的硬规则、细则索引。规范正文按主题外置在 `docs/`，**动手前按索引读对应页**（不在自动注入范围内，`read` 打开）。
-> 适用项目：`astrbot_plugin_msg_forward_cc`（AstrBot 跨平台消息转发插件，Python 单文件）。
+> 适用项目：`astrbot_plugin_msg_forward_cc`（AstrBot 跨平台消息转发插件，Python 分层多文件）。
 >
 > **模板版本**：v0.3.2（2026-12-03） —— 本行标记本文件对应的 `astrbot-plugin` 模板版本。回填项目内容时**不要改动本行**；只有从上游合并到新版本时才把它更新为合并到的版本。
 > **来源**：本文件是 [agent-templates](https://github.com/XTsat/agent-templates) 的 `templates/astrbot-plugin/AGENTS.md` 副本（派生自 v0.3.2），并按本项目实际情况回填；最新版见该仓库 `main` 分支。
@@ -21,11 +21,11 @@
 
 两种架构风格的取舍、各层职责、新增常量与配置项的落点见 [`docs/structure.md`](docs/structure.md)。硬约束：依赖方向单向（`main.py → core → utils / domain`），`domain` 不依赖任何人。
 
-本项目为**单文件风格**（全部逻辑在 `main.py`，用 `# ---- 分区名 ----` 分隔条组织；行数已超模板建议的 1500 行，仍按分区归位、不做大规模拆分；若未来拆分，必须改为分层多文件的单向依赖结构，并在整个生命周期保持一致，不混用两种风格）。模块级函数清单、存储层、插件生命周期、核心数据流与已知设计细节见 [`docs/architecture.md`](docs/architecture.md)。
+本项目采用**分层多文件**：`main.py` 只放 `MsgForward(star.Star)`（指令方法、事件监听、生命周期），业务实现下沉到 `core/`，通用工具在 `utils/`，常量在 `domain/`；依赖方向 `main.py → core → utils / domain`，禁止反向。模块落点、相对 import 规则与测试导入方式见 [`docs/structure.md`](docs/structure.md) 的「本项目结构」。模块级函数清单、存储层、插件生命周期、核心数据流与已知设计细节见 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 3. 技术栈与依赖
 
-Python **3.10+**（本项目实际运行下限；模板通用口径为 3.12+，本项目按 AstrBot 实际部署环境保持 3.10+）。依赖只进 `requirements.txt`、复杂依赖惰性 import；禁止无关依赖，禁止把日志库写进 `requirements.txt`。**本项目无 `requirements.txt`**：全部依赖已由 AstrBot 运行时自带或按需惰性 import（`aiohttp` / `certifi` 仅在兜底媒体下载里惰性 import）。细则见 [`docs/code.md`](docs/code.md)。
+Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requirements.txt`、复杂依赖惰性 import；禁止无关依赖，禁止把日志库写进 `requirements.txt`。**本项目无 `requirements.txt`**：全部依赖已由 AstrBot 运行时自带或按需惰性 import（`aiohttp` / `certifi` 仅在兜底媒体下载里惰性 import）。细则见 [`docs/code.md`](docs/code.md)。
 
 ## 4. 核心代码规范
 
@@ -36,7 +36,7 @@ Python **3.10+**（本项目实际运行下限；模板通用口径为 3.12+，�
 - **并发**：禁止阻塞事件循环；渲染/计算重活走 `asyncio.to_thread` 或子进程。
 - **视图**：页面对后端只走 bridge，禁止裸 `fetch` / `new EventSource`（本项目不提供视图，见 [`docs/views.md`](docs/views.md)）。
 - **错误**：外部 IO 必须 try/except 并记录日志；禁止静默吞异常、禁止空 `except: pass`。
-- **单文件分区**：新增常量 / 工具函数按职责放入 `main.py` 对应 `# ---- 分区名 ----` 段，禁止散落硬编码。
+- **分层落点**：新增常量放 `domain/constants.py`，纯工具放 `utils/`，业务逻辑放 `core/`；`main.py` 只留指令方法与事件监听，其余方法一行委托（细则见 [`docs/structure.md`](docs/structure.md)）。
 
 命名、类型细节、注释、错误处理与降级、并发写法、回复消息、权限、指令注册示例、配置读取模式：见 [`docs/code.md`](docs/code.md)（含「本项目补充规范」）；PR 描述另见 [`docs/notes.md`](docs/notes.md)。
 
@@ -90,4 +90,4 @@ Python **3.10+**（本项目实际运行下限；模板通用口径为 3.12+，�
 
 ## 9. 最终检查清单
 
-三档清单（每次改动完成时 / 提交前 / 按需）见 [`docs/checklist.md`](docs/checklist.md)（含「本项目检查清单」）。每次收尾至少自查三条：日志来源只有 `astrbot.api`、README 与 CHANGELOG 已同步、`python -c "import main"` 无语法错误。
+三档清单（每次改动完成时 / 提交前 / 按需）见 [`docs/checklist.md`](docs/checklist.md)（含「本项目检查清单」）。每次收尾至少自查三条：日志来源只有 `astrbot.api`、README 与 CHANGELOG 已同步、`cd .. && python -c "import astrbot_plugin_msg_forward_cc.main"` 无报错（插件按包导入，不能在插件目录里 `import main`）。

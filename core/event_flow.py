@@ -1,0 +1,317 @@
+import time
+
+from astrbot.api.event import AstrMessageEvent
+from astrbot.api import logger
+from astrbot.core.message.components import Plain, Forward
+
+from .chain import _at_passthrough_platforms, _sanitize_at_chain_for_target, _sanitize_chain_for_forward, _sanitize_file_chain_for_forward, _textify_at_chain
+from .forward import _chain_has_media, _expand_forward_components, _is_single_forward_chain, _native_forward_message_id
+from .content import _content_types_for, _filter_chain_by_types, _should_attach_header
+from .queue import _is_send_timeout, _send_with_timeout_retry
+from ..utils.media import _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_queue
+
+
+async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
+                         rules: list[tuple[int, dict]], command_name: str | None,
+                         is_command: bool, arrived_at: float | None = None) -> None:
+    """处理一条事件命中的所有规则（调用方已按来源会话串行化）。
+
+    arrived_at 是事件到达时的单调时钟，供队列的 per_message 节奏模式给每条
+    消息记独立的计划发送时刻（None 时在入队处退回入队时刻）。"""
+    try:
+        raw_chain = event.get_messages()
+        # 清洗无效的 @ 提及（空目标），保留 qq 原样透传，昵称仅作兜底
+        sanitized_chain = _sanitize_chain_for_forward(raw_chain)
+        # 清洗 File 组件的本地路径：NapCat 读不到源端本地路径，仅保留 URL 走下载
+        sanitized_chain = _sanitize_file_chain_for_forward(sanitized_chain)
+        # 为无 URL 的 File 组件尝试从原始 OneBot 消息获取下载 URL（get_group_file_url）
+        sanitized_chain = await self._resolve_file_urls(event, sanitized_chain)
+        # 合并转发（聊天记录）：源会话的 forward resId 在目标端无效。默认先把内容
+        # 拉取重建为 Nodes 交给目标端重新上传；但整条消息就是一条记录、且目标与源在
+        # 同一个协议端实例时，优先让协议端自己搬（见 `_send_native_forward`）——
+        # 那条路径不需要重建，故展开结果按需计算，命中快路径时一次拉取都不做。
+        keep_forward_time = bool(self._conf_get("forward_keep_time", True))
+        # 卡片预览：来源 + 标题（默认）/ 仅标题 / 不显示，见 forward_card_preview
+        card_preview_mode = self._card_preview_mode()
+        # 聊天记录发送者头像：按昵称反查真实 QQ 号（配置关闭时不反查，沿用协议端返回值）
+        avatar_resolver = (
+            self._forward_node_name_map if self._forward_avatar_enabled() else None
+        )
+        expanded_cache: dict = {}
+
+        async def _expanded_chain() -> list:
+            """本次事件的合并转发展开结果（只展开一次，多个规则/目标复用）。
+
+            卡片是否还原由配置 `forward_card_auto_rebuild` 统一决定，与
+            「含卡片时是否改走重建」是同一个开关：开着就还原、关掉就原样转发。
+            不在这里做任何强制覆盖——用户关掉开关时，插件不应自作主张。"""
+            if "chain" not in expanded_cache:
+                expanded_cache["chain"] = await _expand_forward_components(
+                    event,
+                    sanitized_chain,
+                    keep_time=keep_forward_time,
+                    card_preview_mode=card_preview_mode,
+                    avatar_resolver=avatar_resolver,
+                    depth=self._forward_max_depth(),
+                    rebuild_card=self._forward_card_auto_rebuild(),
+                )
+            return expanded_cache["chain"]
+        # At 可透传的目标平台集合（内置 QQ 系 + 配置追加）
+        at_passthrough = _at_passthrough_platforms(
+            self._conf_get("at_passthrough_extra_platforms", [])
+        )
+        now = time.time()
+
+        for rid, rule in rules:
+            targets = self._umo_list(rule, "target_umo")
+            if not targets:
+                continue
+            # 规则启用开关：关闭的规则直接跳过（默认启用，兼容旧版规则）
+            if not rule.get("enabled", True):
+                continue
+            # 队列归集用的稳定规则标识（不依赖编号，规则增删/排序后仍有效）
+            rule_key = self._rule_key(rule)
+            # 逐规则过滤检查（关键词 / 正则）
+            if not self._should_forward(event, rule):
+                continue
+            # 用户黑白名单检查（按发送者过滤，全局与规则级两级）
+            if not self._should_forward_by_sender(event, rule):
+                continue
+
+            # 内容类型筛选：仅保留规则选中的类型（默认全选，但「指令」默认不勾）。
+            # 链里没有合并转发时可以就地判定（不触发任何拉取）；有合并转发时必须等
+            # 展开之后再筛——原始链里的一条 Forward 归入「其他」，展开失败后会变成
+            # 「文字」占位，两者命中不同的类型，提前按原始链判定会改变语义。
+            allowed = _content_types_for(rule, self.config)
+            has_forward = any(isinstance(c, Forward) for c in sanitized_chain)
+            if not has_forward and not _filter_chain_by_types(
+                sanitized_chain, allowed, is_command
+            ):
+                # 消息不含任何选中类型，跳过该规则（不转发、不占冷却）
+                continue
+
+            # 冷却检查
+            cooldown_sec = self._cooldown_for(rule)
+
+            # 发送队列间隔：> 0 时消息进入队列，由后台 worker 每隔该秒数发送一条
+            queue_interval = self._queue_interval_for(rule)
+            if queue_interval > 0 and not self._conf_get("queue_enabled", True):
+                queue_interval = 0
+            # 队列模式下冷却检查与写入都会被跳过（队列分支先于冷却检查 continue），冷却实际失效；
+            # 同时配置两者容易误判，按 rule_key 只告警一次
+            if queue_interval > 0 and cooldown_sec > 0 and rule_key not in self._cooldown_warned:
+                self._cooldown_warned.add(rule_key)
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 #{rid}（{self._rule_name(rule)}）同时设置了冷却 ❄{cooldown_sec}s 与队列间隔 "
+                    f"⏳{queue_interval}s：队列模式下冷却检查被跳过，实际只有队列间隔在限流。"
+                    f"如需冷却生效请关闭该规则的队列间隔（/mf queue set {rid} 0）"
+                )
+
+            # 主消息链：默认透传（正常网络，媒体交给目标端自行处理）；
+            # 开启 download_media_before_send 时，发送前先本地化。
+            # 合并转发的展开结果按需计算：命中原生转发快路径时一次都不展开。
+            chain_cache: dict = {}
+
+            async def _filtered_chain(allowed_types: set = allowed) -> list:
+                """本规则的转发内容（展开 → 按内容类型筛选），只算一次。
+
+                顺序与改造前一致：先展开合并转发、再按本规则的内容类型筛选，
+                否则「只勾了文字」的规则会连聊天记录一起转出去。"""
+                if "filtered" not in chain_cache:
+                    expanded = await _expanded_chain()
+                    chain_cache["filtered"] = _filter_chain_by_types(
+                        expanded, allowed_types, is_command
+                    )
+                return chain_cache["filtered"]
+
+            async def _message_chain(rule: dict = rule) -> list:
+                """本规则的主消息链（转发内容 + 可选媒体本地化），只算一次。"""
+                if "chain" not in chain_cache:
+                    filtered = await _filtered_chain()
+                    chain_cache["chain"] = (
+                        await _prepare_chain_for_forward(filtered)
+                        if self._should_download_media(rule)
+                        else filtered
+                    )
+                return chain_cache["chain"]
+
+            # 来源头：仅当「文字」在选中类型中才前置（hide_header 时始终不前置）。
+            # 只转发图片/视频等纯媒体时，消息里不含任何文字，来源头也不附带。
+            header_text = ""
+            if _should_attach_header(rule, allowed):
+                header_text = self._format_origin_header(event, source_umo) + "\n\n\u200b"
+
+            # 是否含媒体组件（含合并转发节点内的媒体，决定失败时是否值得本地化后重试）。
+            # 节点内媒体要展开后才看得见，故按需计算，命中原生转发时不触发展开。
+            has_media_cache: dict = {}
+
+            async def _has_media() -> bool:
+                # 用本地化**之前**的链判断：媒体本地化失败会被替换成占位文本，
+                # 拿本地化后的链判断会把「本来有媒体」误判成没有，从而跳过兜底重试
+                if "value" not in has_media_cache:
+                    has_media_cache["value"] = _chain_has_media(await _filtered_chain())
+                return has_media_cache["value"]
+            # 规则级代理三态：use_proxy 关→直连；开且 proxy_url 空→系统代理；开且非空→该地址
+            use_proxy = bool(rule.get("use_proxy", False))
+            proxy_url = (rule.get("proxy_url") or "").strip() or None
+            # @昵称反查（v0.5.0 可选增强，默认关闭）：仅当选中 @提及 类型时生效
+            at_lookup = self._should_at_lookup(rule) and "at" in allowed
+            fallback_chain = None
+
+            # 逐目标发送：一个目标失败不影响其他目标（冷却按 源|目标 对记录）
+            for target in targets:
+                cd_key = f"{source_umo}|{target}"
+                # 原生转发快路径：整条消息就是一条合并转发，且目标与源在同一个协议端
+                # 实例上——让协议端自己搬这条记录，不拉取、不重建，内容 / 发送者身份 /
+                # 嵌套层数 / 内嵌卡片全部原样保留。队列模式改为入队时记下协议端实例与
+                # 源消息 ID，由 worker 到点后先试一次（记录可能已撤回，失败即回退）。
+                header_sent = False
+                # 判断对象必须是**原始**消息链：原生转发转的是整条源消息，若原消息
+                # 还带文字 / 图片，内容类型筛选后即使只剩一条 Forward 也不能走这条路，
+                # 否则会把没选中的内容一起转过去。同理，规则没勾「其他」（聊天记录
+                # 归入的类型）时也不能走——那条路绕过了重建链路的类型筛选。
+                native_ready = (
+                    "other" in allowed
+                    and _is_single_forward_chain(sanitized_chain)
+                    and self._native_forward_ready(event, sanitized_chain, target)
+                )
+                # 队列模式不在这里发：把协议端实例与源消息 ID 记进队列条目，
+                # 由 worker 到点后先试原生转发、失败再回退重建（记录可能已撤回）
+                queue_native_info = (
+                    {
+                        "platform_id": str(event.get_platform_id() or ""),
+                        "message_id": _native_forward_message_id(event),
+                    }
+                    if native_ready and queue_interval > 0
+                    else None
+                )
+                if native_ready and queue_interval <= 0:
+                    if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):
+                        continue
+                    header_ok = True
+                    if header_text:
+                        # 重建链路里来源头本来就是单独一条消息（aiocqhttp 对 Nodes 逐段
+                        # 发送），这里保持一致：先发头，再让协议端转发记录
+                        try:
+                            await self.context.send_message(
+                                target, event.chain_result([Plain(text=header_text)])
+                            )
+                            header_sent = True
+                        except Exception as e:
+                            # 头没发出去就不能走原生转发：那条路只发记录本身，
+                            # 没有第二次机会补上来源头，会静默丢掉来源信息
+                            header_ok = False
+                            logger.warning(
+                                f"⚠️ [astrbot_plugin_msg_forward_cc] 来源头发送失败，"
+                                f"改由重建链路一并发送：{e}"
+                            )
+                    if header_ok and await self._send_native_forward(event, target):
+                        if cooldown_sec > 0:
+                            self._cooldowns[cd_key] = now + cooldown_sec
+                        continue
+                    # 原生转发失败（或来源头没发出去）→ 落到下面的重建链路。
+                    # 卡片是否还原由 forward_card_auto_rebuild 统一决定，
+                    # 这里不再做任何强制覆盖。
+
+                message_chain = await _message_chain()
+                if not message_chain:
+                    # 展开后按本规则的内容类型筛完为空：整条消息不含选中类型，
+                    # 跳过该目标（不发送、不占冷却），与改造前一致
+                    continue
+                # 目标级链：at_nickname_lookup 开启（高级 @）→ QQ 系按 qq 透传真实 At，
+                # 并按目标群成员列表反查昵称精确 @；默认关闭 → At 一律转为文本 @昵称
+                # （不发送真实 At 组件，彻底规避协议端 At 解析/群成员查询超时）
+                if at_lookup:
+                    base_chain = _sanitize_at_chain_for_target(message_chain, target, at_passthrough)
+                    base_chain = await self._resolve_at_mentions(base_chain, target)
+                else:
+                    base_chain = _textify_at_chain(message_chain)
+                # 目标平台不支持合并转发时降级为文本占位（跨平台目标）
+                base_chain = self._degrade_forward_for_target(base_chain, target)
+                target_header = "" if header_sent else header_text
+                new_chain = base_chain if not target_header else [Plain(text=target_header)] + base_chain
+
+                # 队列模式：按 queue_localize_media 策略决定入队前是否本地化媒体，
+                # 再交给后台 worker 按间隔依次转发
+                if queue_interval > 0:
+                    # 原生转发条目成功时根本用不到这份重建链（worker 先让协议端搬），
+                    # 记录里几十张图在入队前白下载一遍还拖慢同群后续消息；auto/off
+                    # 下直接复用源端链，真回退时再走发送侧的注册 / 重下 / 占位兜底。
+                    localize_mode = self._queue_localize_mode()
+                    if localize_mode == "off" or (
+                        localize_mode == "auto" and queue_native_info
+                    ):
+                        queue_chain = base_chain
+                    else:
+                        queue_chain = await _prepare_chain_for_queue(
+                            base_chain, use_proxy=use_proxy, proxy_url=proxy_url,
+                        )
+                    # 队列条目若带原生转发信息，备一份「卡片已还原」的链：worker
+                    # 到点后发现记录含卡片、回退重建时直接换用，避免发出 `[XML消息]`
+                    card_rebuilt = None
+                    if queue_native_info:
+                        card_rebuilt = await self._card_rebuilt_chain_for_queue(
+                            event, sanitized_chain, target, at_lookup,
+                            at_passthrough, header_text,
+                        )
+                    self._enqueue_send(
+                        target, event.chain_result(queue_chain), queue_interval,
+                        base_chain, header_text, await _has_media(),
+                        use_proxy, proxy_url,
+                        rule_key=rule_key, rule_label=f"#{rid}",
+                        native_forward=queue_native_info,
+                        card_rebuilt_chain=card_rebuilt,
+                        arrived_at=arrived_at,
+                    )
+                    continue
+                if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):
+                    continue
+                try:
+                    await self.context.send_message(target, event.chain_result(new_chain))
+                    # 转发成功后设置冷却
+                    if cooldown_sec > 0:
+                        self._cooldowns[cd_key] = now + cooldown_sec
+                except ValueError as e:
+                    logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，转发失败: {e}")
+                except Exception as e:
+                    # 协议端调用超时（NapCat sendMsg 等）属瞬时故障：短延迟后原链重发，
+                    # 比立刻重下载媒体更有效（重下载只会延长耗时、加重超时）
+                    sent_ok = False
+                    if _is_send_timeout(e):
+                        first_err = e
+                        sent_ok, e = await _send_with_timeout_retry(
+                            lambda: self.context.send_message(target, event.chain_result(new_chain))
+                        )
+                        if sent_ok:
+                            if cooldown_sec > 0:
+                                self._cooldowns[cd_key] = now + cooldown_sec
+                            logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发超时（{first_err}），延迟后重试成功")
+                    if not sent_ok:
+                        # 第一层降级：AstrBot 核心重新本地化所有媒体
+                        try:
+                            if fallback_chain is None:
+                                # 用展开后的链：filtered_chain 里还留着源会话的 Forward，
+                                # 媒体本地化对它无效
+                                prepared = await _prepare_chain_for_forward(await _filtered_chain())
+                                fallback_chain = prepared if not target_header else [Plain(text=target_header)] + prepared
+                            await self.context.send_message(target, event.chain_result(fallback_chain))
+                            logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发首次失败（{e}），已重新本地化媒体后重试成功")
+                            if cooldown_sec > 0:
+                                self._cooldowns[cd_key] = now + cooldown_sec
+                        except Exception as e2:
+                            # 第二层降级：远程 URL 媒体
+                            if await _has_media():
+                                try:
+                                    localized = await _prepare_chain_fallback(await _filtered_chain(), use_proxy=use_proxy, proxy_url=proxy_url)
+                                    fb_chain = localized if not target_header else [Plain(text=target_header)] + localized
+                                    await self.context.send_message(target, event.chain_result(fb_chain))
+                                    logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 转发二次降级，已通过远程 URL 本地化后重试成功")
+                                    if cooldown_sec > 0:
+                                        self._cooldowns[cd_key] = now + cooldown_sec
+                                except Exception as e3:
+                                    logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败（本地化重试后仍失败）: {e3}")
+                            else:
+                                logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败: {e2}")
+
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发逻辑异常: {e}")

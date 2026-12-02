@@ -47,7 +47,7 @@
   - 好：`# 30秒超时，因为上游API的SLA承诺P99为25秒`
 - **禁止残留 intermediate attempts**：不保留被注释掉的旧代码、TODO 但未完成的方案、调试输出
 - 方法级 docstring 用中文说明用途/参数/返回（仅对 `_` 开头私有方法可省略，如果用途足够明显）
-- 代码分区用 `# ---- 分区名 ----` 分隔条
+- 代码分区用 `# ---- 分区名 ----` 分隔条（分层后按模块划分，不再在单文件内堆分区）
 
 ## 日志
 
@@ -133,7 +133,7 @@ settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
 
 ### 类型与语法
 
-- Python 3.10+ 现代联合类型写法（`str | None`、`list[dict]`、`tuple[str, str]`）
+- Python 3.12+ 现代联合类型写法（`str | None`、`list[dict]`、`tuple[str, str]`）
 - 函数签名完整类型注解（参数 + 返回类型）；用 `yield` 返回结果的命令/事件处理方法标注为 `AsyncGenerator[MessageEventResult, None]`
 - 现有历史代码部分命令方法未标注返回类型（现状差距）；**新增/修改代码严格执行完整注解，不主动大规模重构旧代码**
 - 不 yield 的事件监听方法标注 `-> None`；`AsyncGenerator[MessageEventResult, None]` 只用于真正 yield 的命令 / 事件处理方法
@@ -155,12 +155,12 @@ settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
 ### 注释与日志
 
 - 注释只写 non-obvious reason；docstring 用中文说明用途/参数/返回（私有方法用途明显可省略）；禁止残留被注释掉的旧代码与调试输出
-- 代码分区用 `# ---- 分区名 ----` 分隔条
+- 代码分区用 `# ---- 分区名 ----` 分隔条（分层后按模块划分，不再在单文件内堆分区）
 - **日志来源唯一**：`from astrbot.api import logger`。**禁止** `import logging` / `logging.getLogger(...)`（含「SDK 缺失时退回标准库 logging」这类降级分支），也**禁止** `loguru` 等第三方日志库——AstrBot 官方插件文档原文是「请务必使用 `from astrbot.api import logger` 来获取日志对象，而不是使用 `logging` 模块」。`astrbot.api.logger` 按**调用位置**路由到本插件专属 logger（`astrbot.plugin.<插件名>`），插件内任意模块直接 import 即自动归属，无需自建或层层传递；自建 logger 的名字对不上这条链路，日志没有插件归属、插件详情页的独立日志等级与面板按插件筛选都不生效
 - 日志统一 `logger.info/error/warning`，错误信息带 ❌/⚠️ emoji 前缀；分类记录（ValueError = 非法参数/非法 session，OSError = 文件/IO 错误）；单规则失败不影响其他规则；禁止空 `except: pass`（除非注释说明理由）
 - **新增 / 修改的日志必须带 `[astrbot_plugin_msg_forward_cc]` 前缀**（对齐远端模板）；历史日志未带前缀，不强制回改
 - 精确捕获异常类型（`asyncio.TimeoutError`、`OSError`、`ValueError` 等）；确需 `except Exception` 兜底时在注释里写明理由（历史代码已有此写法，不强制回改）
-- **可脱离 AstrBot 单测的层**（本项目为单文件，暂不适用；未来拆分时）：留一个可注入的 logger 出口（如 `core/logger.py` 的 `get_logger()` / `set_logger()`），由 `main.py` 在 `initialize()` 注入，未注入时写 stderr 兜底；并用一条 AST 测试守住「全仓无 `import logging` / `loguru`」
+- **可脱离 AstrBot 单测的层**（本项目已分层，但各层仍直接 `from astrbot.api import logger`；若要脱机单测 `core/`：留一个可注入的 logger 出口（如 `core/logger.py` 的 `get_logger()` / `set_logger()`），由 `main.py` 在 `initialize()` 注入，未注入时写 stderr 兜底；并用一条 AST 测试守住「全仓无 `import logging` / `loguru`」
 
 ### 错误处理与防御性编程
 
@@ -202,7 +202,7 @@ settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
 
 ### 技术栈（本项目口径）
 
-- **Python 3.10+**（AstrBot 4.x 最低要求），现代联合类型写法（`dict | None`、`list[dict]`）。
+- **Python 3.12+**（AstrBot ≥ v4.14.7 的运行要求），现代联合类型写法（`dict | None`、`list[dict]`）。
 - **AstrBot API**：`astrbot.api.star`（star, Context, Star, StarTools）、`astrbot.api.event`（filter, AstrMessageEvent）、`astrbot.api`（logger, AstrBotConfig）、`astrbot.core.message.components`（At, Plain, Image, Record, Video, File, Face, Forward, Json, Node, Nodes）、`astrbot.core.message.message_event_result`（MessageEventResult）。
 - **依赖管理**：不引入新依赖，纯标准库（json/re/secrets/time/pathlib/string/tempfile/ssl/socket/urllib）+ AstrBot API；`aiohttp` / `certifi` 在 `_download_url_to_local` 内惰性 import（AstrBot 运行时已自带，仅用于兜底媒体下载，import 失败时降级为占位文本，不影响其余功能）；`astrbot.core.astrbot_config` / `astrbot.core.file_token_service` 在文件服务函数内惰性 import。
 - **禁止引入**：不引入与原功能无关的依赖，非必要不新增 `requirements.txt`（本项目无 `requirements.txt`）。

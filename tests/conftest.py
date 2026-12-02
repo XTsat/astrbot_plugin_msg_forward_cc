@@ -7,8 +7,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 
-import main as m
+# 插件目录本身是包（AstrBot 以 data.plugins.<目录名>.main 导入），测试按包导入
+_PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _PKG_ROOT not in sys.path:
+    sys.path.insert(0, _PKG_ROOT)
+
+import astrbot_plugin_msg_forward_cc.main as m
 import pytest
 from astrbot.core.message.components import Forward, Plain
 

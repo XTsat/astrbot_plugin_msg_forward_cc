@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import astrbot_plugin_msg_forward_cc.core.queue as queue_mod
+
 import asyncio
 import time
 
-import main as m
 from astrbot.core.message.components import Forward, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
@@ -86,12 +87,12 @@ class TestPacingMode:
 class TestNextSendAt:
     def test_finish_counts_from_finish(self, monkeypatch):
         # 开始于 100、间隔 90，但发送到 130 才结束 → 旧计时再等满 90，到 220
-        monkeypatch.setattr(m.time, "monotonic", lambda: 130.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 130.0)
         p = make_plugin({"queue": {"queue_pacing_mode": "finish"}})
         assert p._queue_next_send_at("rk", 100.0, 90) == 220.0
 
     def test_start_counts_from_start(self, monkeypatch):
-        monkeypatch.setattr(m.time, "monotonic", lambda: 130.0)
+        monkeypatch.setattr(time, "monotonic", lambda: 130.0)
         p = make_plugin({"queue": {"queue_pacing_mode": "start"}})
         assert p._queue_next_send_at("rk", 100.0, 90) == 190.0
 
@@ -207,7 +208,7 @@ def _paced_plugin(mode: str = "per_message"):
     p = make_plugin(
         {"rules": [make_rule()], "queue": {"queue_pacing_mode": mode}}
     )
-    p._rule_queues = {"rk": m._PacedQueue()}
+    p._rule_queues = {"rk": queue_mod._PacedQueue()}
     p._rule_next_send = {}
     p._queue_paused = False
     p._queue_rule_counts = {}

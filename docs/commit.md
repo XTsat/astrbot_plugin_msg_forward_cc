@@ -100,7 +100,8 @@
 
 ## 本项目验证命令
 
-- 语法自检：`python -c "import main"`（本项目是单文件、无相对 import，可直接导入）。
+- 语法自检：插件按包导入，需在仓库**父目录**执行 `python -c "import astrbot_plugin_msg_forward_cc.main"`（直接在插件目录 import main 会因相对 import 失败）。
 - 格式检查：`python -m ruff format .`（若历史提交用过 ruff）。
+- 回归测试：`python -m pytest tests -q`（需要能 import `astrbot` 的运行环境；`tests/conftest.py` 会把仓库父目录加入 `sys.path`）。
 - 行为对照：改命令后对照 `/mf help` 树状帮助，确认命令表（`docs/behavior.md`）、`/mf help` 与 README 命令表三处一致。
 - 本机没有 AstrBot 运行时依赖时，可在系统临时目录搭一个最小 `astrbot` 桩模块（不进仓库、不提交）跑逻辑单测；仓库已有 `tests/` 的用例必须全绿。

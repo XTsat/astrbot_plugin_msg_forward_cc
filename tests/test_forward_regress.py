@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import astrbot_plugin_msg_forward_cc.core.event_flow as event_flow_mod
+import astrbot_plugin_msg_forward_cc.core.forward as forward_mod
+
 import asyncio
 
 from astrbot.core.message.components import At, Forward, Image, Plain
@@ -120,17 +123,15 @@ class TestHasMediaUsesPreLocalizationChain:
 
     async def test_placeholder_localization_keeps_media_flag(self):
         """先固化不变量：本地化前后 has_media 结论确实会不同。"""
-        import main as m
 
         filtered = [Image(file="http://example.com/a.png")]
-        assert m._chain_has_media(filtered) is True
+        assert forward_mod._chain_has_media(filtered) is True
 
         localized = [Plain(text="[图片]")]
-        assert m._chain_has_media(localized) is False
+        assert forward_mod._chain_has_media(localized) is False
 
     async def test_fallback_runs_when_localization_loses_media(self):
         """本地化把媒体变成占位后，失败仍应触发远程 URL 兜底。"""
-        import main as m
 
         # 前两次发送都失败：首次发送 + 第一层（本地化）兜底，才能走到第二层兜底
         ctx = FakeCtx(fail_first=2)
@@ -140,8 +141,8 @@ class TestHasMediaUsesPreLocalizationChain:
             {"rules": [make_rule(download_media_before_send="true")]}, ctx=ctx
         )
 
-        original_forward = m._prepare_chain_for_forward
-        original_fallback = m._prepare_chain_fallback
+        original_forward = event_flow_mod._prepare_chain_for_forward
+        original_fallback = event_flow_mod._prepare_chain_fallback
         fallback_called = {"count": 0}
 
         async def fake_forward(_chain, **_kwargs):
@@ -152,15 +153,15 @@ class TestHasMediaUsesPreLocalizationChain:
             fallback_called["count"] += 1
             return [Plain(text="[图片-远程URL]")]
 
-        m._prepare_chain_for_forward = fake_forward
-        m._prepare_chain_fallback = fake_fallback
+        event_flow_mod._prepare_chain_for_forward = fake_forward
+        event_flow_mod._prepare_chain_fallback = fake_fallback
         try:
             await p.forward_message(
                 FakeEvent([Image(file="http://example.com/a.png")], bot)
             )
         finally:
-            m._prepare_chain_for_forward = original_forward
-            m._prepare_chain_fallback = original_fallback
+            event_flow_mod._prepare_chain_for_forward = original_forward
+            event_flow_mod._prepare_chain_fallback = original_fallback
 
         assert fallback_called["count"] == 1
 

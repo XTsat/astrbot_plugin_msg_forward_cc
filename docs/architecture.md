@@ -1,9 +1,31 @@
 # 项目架构与模块分区
 
-> 本文件是 [`../AGENTS.md`](../AGENTS.md) 的细则页：本项目（单文件风格）的模块级函数清单、存储层、插件生命周期、核心数据流与已知设计细节。
+> 本文件是 [`../AGENTS.md`](../AGENTS.md) 的细则页：本项目分层多文件结构下的模块级函数清单、存储层、插件生命周期、核心数据流与已知设计细节。分层落点与 import 规则见 [`structure.md`](structure.md)。
 > 不在自动注入范围内，需要时用 `read` 打开。
 
 ---
+
+## 模块落点
+
+| 模块 | 内容 |
+|---|---|
+| `domain/constants.py` | MIME 映射、内容类型与别名、用户名单模式、唤醒词兜底、合并转发上限/预览常量、卡片正则、平台集合、队列超时默认值 |
+| `utils/jsonio.py` | `load_json` / `save_json` / `gen_code` |
+| `utils/media.py` | 媒体下载（代理三态、IPv4 兜底）、重建、本地化、文件服务 URL、媒体缓存目录 `_MEDIA_CACHE_DIR` |
+| `core/commands.py` | 唤醒词解析、指令名识别 |
+| `core/content.py` | 内容类型筛选、来源信息头 |
+| `core/filters.py` | 关键词过滤、用户黑白名单 |
+| `core/chain.py` | 消息链清洗（@ / File）、@ 透传平台、`_schema_default` |
+| `core/serialize.py` | 队列消息链序列化 / 反序列化 |
+| `core/queue.py` | `_PacedQueue`、三种发送节奏、超时重试、`_send_with_timeout_retry` |
+| `core/store.py` | `MsgForwardStore`（pending.json） |
+| `core/forward.py` | 合并转发展开与重建、卡片解析、节点序列化、头像反查 |
+| `core/config.py` | 配置读取与旧配置迁移 |
+| `core/rules.py` | 规则增删改查与展示 |
+| `core/forward_flow.py` | 原生转发、目标平台降级、群成员名册、@ 反查、顺序锁 |
+| `core/event_flow.py` | `_forward_event` 主流程（逐规则 / 逐目标） |
+
+`main.py` 保留：`MsgForward.__init__` / `initialize` / `terminate`、`/mf` 指令方法与 `@filter.event_message_type` 事件监听；其余方法体已下沉，类内只剩一行委托。
 
 ## 指令识别（唤醒词 / 指令消息，模块级）
 

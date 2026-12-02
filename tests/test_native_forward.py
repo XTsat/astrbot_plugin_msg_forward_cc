@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import main as m
+import astrbot_plugin_msg_forward_cc.core.forward as forward_mod
+
 import pytest
 from astrbot.core.message.components import Forward, Plain
 
@@ -20,15 +21,15 @@ class TestSingleForwardChain:
         ],
     )
     def test_only_lone_forward_qualifies(self, chain, expected):
-        assert m._is_single_forward_chain(chain) is expected
+        assert forward_mod._is_single_forward_chain(chain) is expected
 
 
 class TestMessageId:
     def test_reads_message_obj_id(self):
-        assert m._native_forward_message_id(FakeEvent([], mid="999")) == "999"
+        assert forward_mod._native_forward_message_id(FakeEvent([], mid="999")) == "999"
 
     def test_missing_id_is_empty(self):
-        assert m._native_forward_message_id(FakeEvent([], mid="")) == ""
+        assert forward_mod._native_forward_message_id(FakeEvent([], mid="")) == ""
 
 
 class TestNativeForwardReady:
@@ -157,25 +158,25 @@ class TestRecordWithCard:
 
     def test_detects_viewmultimsg_card(self):
         seg = {"type": "xml", "data": {"data": self.CARD_XML}}
-        assert m._segment_is_forward_card(seg) is True
+        assert forward_mod._segment_is_forward_card(seg) is True
 
     def test_plain_xml_is_not_card(self):
         seg = {"type": "xml", "data": {"data": "<msg>普通 xml</msg>"}}
-        assert m._segment_is_forward_card(seg) is False
+        assert forward_mod._segment_is_forward_card(seg) is False
 
     def test_text_segment_is_not_card(self):
-        assert m._segment_is_forward_card({"type": "text", "data": {"text": "x"}}) is False
+        assert forward_mod._segment_is_forward_card({"type": "text", "data": {"text": "x"}}) is False
 
     def test_record_with_card_detected(self):
         messages = [
             {"message": [{"type": "text", "data": {"text": "hi"}}]},
             {"message": [{"type": "xml", "data": {"data": self.CARD_XML}}]},
         ]
-        assert m._record_has_forward_card(messages) is True
+        assert forward_mod._record_has_forward_card(messages) is True
 
     def test_record_without_card(self):
         messages = [{"message": [{"type": "text", "data": {"text": "hi"}}]}]
-        assert m._record_has_forward_card(messages) is False
+        assert forward_mod._record_has_forward_card(messages) is False
 
     async def test_native_forward_skipped_when_record_has_card(self, forward_chain):
         bot = self._bot_with(

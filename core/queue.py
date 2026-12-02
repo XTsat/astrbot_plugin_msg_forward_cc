@@ -1,0 +1,719 @@
+import asyncio
+import secrets
+import time
+from collections.abc import Awaitable, Callable
+
+from astrbot.api import logger
+from astrbot.core.message.components import Plain
+from astrbot.core.message.message_event_result import MessageEventResult
+
+from ..domain.constants import _SEND_TIMEOUT_MAX_RETRIES, _SEND_TIMEOUT_RETRY_DELAY
+from .serialize import _deserialize_chain, _serialize_chain
+from .forward import _expand_forward_components, _native_forward_message_id, _onebot_bot_of
+from ..utils.media import _get_media_cache_dir, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
+from .chain import _sanitize_at_chain_for_target, _textify_at_chain
+from ..utils.jsonio import load_json, save_json
+
+
+def _is_send_timeout(exc: Exception) -> bool:
+    """判断发送失败是否为协议端调用超时（如 NapCat sendMsg retcode-1208）。
+
+    NapCat 返回的 ActionFailed 带 retcode=1208（NTService 调用超时）与
+    "Timeout/Tineout: NTEvent ... sendMsg" 文案；1200 同为 QQ 内核调用超时
+    （历史上出现在群成员查询场景）。其余适配器以 timeout/超时 文案表达时同样命中。"""
+    retcode = getattr(exc, "retcode", None)
+    if retcode is not None and str(retcode) in ("1200", "1208"):
+        return True
+    text = str(exc).lower()
+    return "timeout" in text or "tineout" in text or "超时" in text
+
+
+async def _send_with_timeout_retry(send: Callable[[], Awaitable[None]],
+                                   max_retries: int = _SEND_TIMEOUT_MAX_RETRIES,
+                                   retry_delay: float = _SEND_TIMEOUT_RETRY_DELAY) -> tuple[bool, Exception | None]:
+    """发送并在「超时类失败」时短延迟重发原链，返回 (是否成功, 最后一次异常)。
+
+    send 为零参可调用，每次尝试时新建协程（避免复用已 await 的协程）；
+    非超时失败不重试、立即返回；超时重试耗尽后返回最后一次异常，由调用方继续媒体降级。"""
+    last_err: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            await send()
+            return True, None
+        except Exception as e:
+            last_err = e
+            if not _is_send_timeout(e) or attempt >= max_retries:
+                break
+            await asyncio.sleep(retry_delay)
+    return False, last_err
+
+
+def _next_send_at(send_started: float, interval: float, now: float) -> float:
+    """某规则桶的下一次可发送时刻（单调时钟）。
+
+    间隔从**开始发送**起算，而不是发送完成：聊天记录重建 / 上传可能要几十秒，
+    按完成时刻起算会把后面所有消息整体推后（每次都多等一段发送耗时）；发送耗时
+    本身超过间隔时，则在发送结束后立即补发下一条（`now`）。"""
+    try:
+        gap = max(float(interval or 0), 0.0)
+    except (TypeError, ValueError):
+        gap = 0.0
+    return max(float(now), float(send_started) + gap)
+
+
+class _PacedQueue(asyncio.Queue):
+    """发送队列桶：普通 asyncio.Queue，额外提供队首条目的计划发送时刻。
+
+    per_message 节奏模式给每条消息记一个「计划发送时刻」：队列空闲满一个间隔时取到达
+    时刻（直接发），否则取「上一条的计划时刻 + 间隔」。worker 需要在不取走条目的前提下
+    知道队首什么时候到点，故提供只读的 head_due()。时刻入队时定下来，之后重建 / 发送
+    耗时多久都不改它；重启恢复的条目记 0（立即可发）。
+    """
+
+    def __init__(self, maxsize: int = 0) -> None:
+        super().__init__(maxsize)
+        # 本桶最后一条消息的计划发送时刻（per_message 累加用；0 = 还没排过）
+        self.last_due: float = 0.0
+
+    def head_due(self) -> float:
+        """队首条目的计划发送时刻（单调时钟；空队列返回 0.0）。"""
+        # 只读窥视内部 FIFO（asyncio.Queue 自 3.11 起移除的是公开的 .queue 属性）
+        items = getattr(self, "_queue", None)
+        if not items:
+            return 0.0
+        try:
+            return float((items[0] or {}).get("due_at") or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            return 0.0
+
+
+def _clear_media_cache(self) -> int | None:
+    """清空队列媒体缓存目录（AstrBot data 目录下 media/）下的所有文件。
+
+    返回删除的文件数；目录不存在时返回 None（表示无缓存可清理）。"""
+    tmp_dir = _get_media_cache_dir()
+    if not tmp_dir.exists():
+        return None
+    deleted = 0
+    for f in tmp_dir.iterdir():
+        if f.is_file():
+            try:
+                f.unlink()
+                deleted += 1
+            except OSError:
+                pass
+    return deleted
+
+
+def _queue_global_max(self) -> int:
+    """全局发送队列总上限（所有规则合计积压条数），0=不限制。"""
+    try:
+        return max(int(self._conf_get("queue_max_size", 0) or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _queue_due_at(self, bucket_key: str, q) -> float:
+    """某队列桶队首条目的可发送时刻（单调时钟，0 表示立即可发）。
+
+    per_message 只看条目自身的计划时刻（到达 + 间隔；重启恢复的条目记 0＝立即可发），
+    不跟上一条是否发完 / 是否过了间隔挂钩；其余模式用桶级 _rule_next_send
+    （上一条开始 / 完成时间 + 间隔），没有记录就是 0＝立即可发。"""
+    if self._queue_pacing_mode() == "per_message":
+        head_due = getattr(q, "head_due", None)
+        return head_due() if callable(head_due) else 0.0
+    return self._rule_next_send.get(bucket_key, 0.0)
+
+
+def _queue_next_send_at(self, bucket_key: str, send_started: float, interval: float) -> float:
+    """某队列桶下一次可发送时刻（按当前节奏模式计算）。
+
+    finish 按「发送完成 + 间隔」；start 按「开始发送 + 间隔」，本地重建 / 发送
+    耗时超过间隔时结束后立即补发；per_message 的条目最早可发时刻由条目自带的
+    due_at 决定（见 _queue_due_at），这里算出的桶级时刻作为相邻两条的下限。"""
+    if self._queue_pacing_mode() == "finish":
+        try:
+            gap = max(float(interval or 0), 0.0)
+        except (TypeError, ValueError):
+            gap = 0.0
+        return time.monotonic() + gap
+    return _next_send_at(send_started, interval, time.monotonic())
+
+
+def _queue_total_size(self) -> int:
+    """统计全部规则队列的积压条数总和（各规则桶 qsize 之和）。"""
+    return sum(q.qsize() for q in self._rule_queues.values())
+
+
+def _rule_queue(self, rule_key: str) -> asyncio.Queue:
+    """取某规则的 FIFO 队列，不存在时懒创建（每条规则一个桶，桶内串行保序）。"""
+    q = self._rule_queues.get(rule_key)
+    if q is None:
+        q = _PacedQueue()
+        self._rule_queues[rule_key] = q
+    return q
+
+
+def _queued_count_for_rule(self, rule_key: str) -> int:
+    """统计队列中属于某条规则的积压条数（按入队时记录的 rule_key 归集）。
+
+    计数在入队时 +1、worker 取走条目时 -1，不依赖 asyncio.Queue 的内部实现
+    （Queue.queue 自 Python 3.11 起废弃、3.13 已移除）。
+    同一规则的多目标转发会产生多条队列条目，全部计入该规则。"""
+    if not rule_key:
+        return 0
+    return self._queue_rule_counts.get(rule_key, 0)
+
+
+def _dec_queue_count(self, rule_key: str):
+    """worker 取走（或清空）一条队列条目后递减该规则的积压计数。"""
+    if not rule_key:
+        return
+    n = self._queue_rule_counts.get(rule_key, 0)
+    if n <= 1:
+        self._queue_rule_counts.pop(rule_key, None)
+    else:
+        self._queue_rule_counts[rule_key] = n - 1
+
+
+def _rule_queue_max_size_for_key(self, rule_key: str) -> int:
+    """按 rule_key 查找对应规则并返回其队列长度上限（0=无独立上限）。
+
+    规则已删除/找不到时返回 0，不再对新消息施加该规则的上限，
+    避免残留 key 导致消息被误丢弃。"""
+    if not rule_key:
+        return 0
+    for r in self.config.get("rules", []):
+        if isinstance(r, dict) and self._rule_key(r) == rule_key:
+            return self._rule_queue_max_size(r)
+    return 0
+
+
+def _queue_rule_table_lines(self) -> list:
+    """生成「各规则队列」状态行：间隔 / 长度上限 / 当前积压。
+
+    仅列出启用了队列间隔或设置了独立长度上限的规则；都没有时返回占位提示。"""
+    lines = []
+    rules = self.config.get("rules", [])
+    has_rule = False
+    for idx, r in enumerate(rules, start=1):
+        qi = self._queue_interval_for(r)
+        qmax = self._rule_queue_max_size(r)
+        if qi <= 0 and qmax <= 0:
+            continue
+        has_rule = True
+        qi_txt = f"⏳{qi}s" if qi > 0 else "⏳关闭"
+        qmax_txt = f"📮≤{qmax}条" if qmax > 0 else "📮不限"
+        cnt = self._queued_count_for_rule(self._rule_key(r))
+        lines.append(f"  #{idx} | {self._rule_name(r)} | {qi_txt} {qmax_txt} | 积压 {cnt} 条")
+    if not has_rule:
+        lines.append("  （无规则启用队列或设置独立长度上限，全部立即转发）")
+    return lines
+
+
+def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
+                  sanitized_chain, header_text: str, has_media: bool,
+                  use_proxy: bool, proxy_url, rule_key: str = "", rule_label: str = "",
+                  native_forward: dict | None = None,
+                  card_rebuilt_chain: list | None = None,
+                  arrived_at: float | None = None):
+    """把一次转发任务加入发送队列，交由后台 worker 按间隔依次发送。
+
+    同时保存兜底所需的信息，供发送失败时在 worker 内本地化媒体后重试。
+    入队前依次检查两级上限，任一达到即拒绝入队并记录错误：
+      1. 全局 queue_max_size —— 所有规则合计的队列总上限；
+      2. 规则级 queue_max_size —— 本规则在队列中的独立积压上限（按 rule_key 归集）。
+    per_message 节奏模式下每条消息的「计划发送时刻」：队列空闲满一个间隔时取到达时刻
+    （直接发），否则 = max(到达时刻, 上一条计划时刻 + 间隔)；连发时即 90s、180s、
+    270s…。时刻入队时算好，之后重建 / 发送耗时多久都不改。arrived_at 缺省时退回入队时刻。
+    入队后同步持久化到磁盘（queue.json），重启/重载后由 initialize 恢复。"""
+    global_max = self._queue_global_max()
+    if global_max > 0 and self._queue_total_size() >= global_max:
+        logger.error(
+            f"❌ [astrbot_plugin_msg_forward_cc] 发送队列已满（总上限 {global_max} 条），本条消息被丢弃 → {target}。"
+            f"请调大 queue_max_size 或降低发送频率。"
+        )
+        return
+    rule_max = self._rule_queue_max_size_for_key(rule_key)
+    if rule_max > 0:
+        used = self._queued_count_for_rule(rule_key)
+        if used >= rule_max:
+            label = f"（{rule_label}）" if rule_label else ""
+            logger.error(
+                f"❌ [astrbot_plugin_msg_forward_cc] 规则队列已满{label}（上限 {rule_max} 条，已积压 {used} 条），"
+                f"本条消息被丢弃 → {target}。请调大该规则的 queue_max_size 或降低发送频率。"
+            )
+            return
+    # per_message：队列空闲满一个间隔（距上一条够久 / 还没发过）时这一条直接发；
+    # 否则等到「上一条计划时刻 + 间隔」。计划时刻入队时定死，连发时就是 90s、180s、
+    # 270s…；本地重建 / 发送慢只影响实际发出，不会把已排好的时刻继续推后
+    due_at = 0.0
+    if self._queue_pacing_mode() == "per_message":
+        anchor = arrived_at if arrived_at is not None else time.monotonic()
+        q = self._rule_queue(rule_key)
+        prev = q.last_due
+        due_at = (
+            anchor
+            if prev <= 0.0
+            else max(anchor, prev + max(0, interval))
+        )
+        q.last_due = due_at
+    uid = secrets.token_hex(8)
+    item = {
+        "uid": uid,
+        "target": target,
+        "result": result,
+        "interval": max(0, interval),
+        # 本条的计划发送时刻（仅 per_message 使用，0=立即可发）
+        "due_at": due_at,
+        "sanitized_chain": sanitized_chain,
+        "header_text": header_text,
+        "has_media": has_media,
+        "use_proxy": use_proxy,
+        "proxy_url": proxy_url,
+        "rule_key": rule_key,
+        # 原生转发快路径所需的信息（协议端实例 ID + 源消息 ID）；
+        # 为空表示该条不走快路径，直接按重建链发送
+        "native_forward": native_forward or {},
+        # 记录含卡片时备好的「卡片已还原」链（worker 回退重建时换用）
+        "card_rebuilt_chain": card_rebuilt_chain,
+    }
+    # 按规则分桶入队（不同规则的桶互不阻塞，各自按自己的间隔调度）
+    self._rule_queue(rule_key).put_nowait(item)
+    # 唤醒 worker：可能有规则桶已到可发送时刻（或初始立即可发）
+    self._queue_wake.set()
+    if rule_key:
+        self._queue_rule_counts[rule_key] = self._queue_rule_counts.get(rule_key, 0) + 1
+    # 持久化：入队即写盘（序列化链组件），发送成功后由 worker 按 uid 移除
+    try:
+        persisted = self._load_persisted_queue()
+        persisted.append({
+            "uid": uid,
+            "target": target,
+            "interval": max(0, interval),
+            "chain": _serialize_chain(sanitized_chain),
+            "header_text": header_text,
+            "has_media": has_media,
+            "use_proxy": use_proxy,
+            "proxy_url": proxy_url,
+            "rule_key": rule_key,
+            "native_forward": native_forward or {},
+            "card_rebuilt_chain": _serialize_chain(card_rebuilt_chain)
+            if card_rebuilt_chain
+            else [],
+        })
+        self._save_persisted_queue(persisted)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列持久化失败（不影响本次入队）：{e}")
+
+
+def _load_persisted_queue(self) -> list:
+    """读取磁盘上未发送完的队列条目（queue.json）。"""
+    try:
+        if self.queue_file.exists():
+            data = load_json(self.queue_file)
+            if isinstance(data, list):
+                return data
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                return data["items"]
+        return []
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取持久化队列失败：{e}")
+        return []
+
+
+def _save_persisted_queue(self, items: list):
+    """把未发送完的队列条目写回磁盘（queue.json）。"""
+    try:
+        save_json(self.queue_file, {"items": items})
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 写入持久化队列失败：{e}")
+
+
+def _remove_persisted_item(self, uid: str):
+    """发送成功后从磁盘队列移除对应条目（按 uid）。"""
+    if not uid:
+        return
+    try:
+        items = self._load_persisted_queue()
+        before = len(items)
+        items = [it for it in items if it.get("uid") != uid]
+        if len(items) != before:
+            self._save_persisted_queue(items)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 更新持久化队列失败：{e}")
+
+
+def _restore_persisted_queue(self):
+    """重启/重载后把磁盘上未发送完的队列条目重新入队。
+
+    媒体组件保持序列化时的 URL/路径；若本地化媒体已随清理被删除，
+    仍按原样入队，由 worker 发送失败时走媒体兜底降级。
+    无法还原的条目（旧版本未序列化合并转发导致 chain 为空）从磁盘清除，
+    避免永久残留在 queue.json 里。"""
+    items = self._load_persisted_queue()
+    if not items:
+        return
+    restored = 0
+    dropped = 0
+    kept = []
+    card_preview_mode = self._card_preview_mode()
+    for it in items:
+        try:
+            chain = _deserialize_chain(
+                it.get("chain", []), card_preview_mode=card_preview_mode
+            )
+            if not chain:
+                dropped += 1
+                continue
+            kept.append(it)
+            header_text = it.get("header_text", "") or ""
+            # sanitized_chain 不含来源头；result 才前置来源头（与入队时一致）
+            result_chain = ([Plain(text=header_text)] + chain) if header_text else chain
+            result = MessageEventResult(chain=result_chain)
+            rk = it.get("rule_key", "") or ""
+            self._rule_queue(rk).put_nowait({
+                "uid": it.get("uid", ""),
+                "target": it.get("target", ""),
+                "result": result,
+                "interval": int(it.get("interval", 0) or 0),
+                # 重启后单调时钟已重置，先按「立即可发」恢复（due_at=0）
+                "due_at": 0.0,
+                "sanitized_chain": chain,
+                "header_text": header_text,
+                "has_media": bool(it.get("has_media", False)),
+                "use_proxy": bool(it.get("use_proxy", False)),
+                "proxy_url": it.get("proxy_url", None),
+                "rule_key": rk,
+                "native_forward": it.get("native_forward") or {},
+                "card_rebuilt_chain": _deserialize_chain(
+                    it.get("card_rebuilt_chain") or [],
+                    card_preview_mode=card_preview_mode,
+                )
+                or None,
+            })
+            if rk:
+                self._queue_rule_counts[rk] = self._queue_rule_counts.get(rk, 0) + 1
+            restored += 1
+        except Exception as e:
+            dropped += 1
+            logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 恢复队列条目失败：{e}")
+    if dropped:
+        self._save_persisted_queue(kept)
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 已清理 {dropped} 条无法恢复的队列条目（内容为空或已损坏）")
+    if restored:
+        logger.info(f"✅ [astrbot_plugin_msg_forward_cc] 已从磁盘恢复 {restored} 条未发送完的队列消息")
+
+
+async def _queue_worker(self):
+    """后台发送队列消费者：按规则（rule_key）分桶，各桶独立调度。
+
+    每条规则一个 FIFO 桶，各自维护「下一次可发送时刻」（_rule_next_send），
+    到点才发送该桶的下一条——不同规则的间隔互不拖累：60s 的规则不会因
+    300s 的规则刚发过一条而被迫多等（旧版单一全局队列 + 统一 sleep 的
+    头阻塞问题，见 __init__ 中 _rule_queues 注释）。桶内串行保序，
+    不同规则之间并行发送、互不阻塞。
+
+    per_message 节奏模式按条目自带的计划时刻（入队时算好：空闲满一个间隔则立即发，
+    否则 = 上一条计划时刻 + 间隔）调度，到点就派发；桶内仍逐条串行，顺序不变。
+
+    单条消息发送失败（含异常）只记录日志、不影响后续消息；整体用外层兜底，
+    确保 worker 永不因单条消息或意外异常而退出，避免队列永久卡住。"""
+    while True:
+        try:
+            # 暂停时阻塞等待，直到 resume 唤醒；不消费队列中的消息
+            while self._queue_paused:
+                await asyncio.sleep(0.5)
+            now = time.monotonic()
+            # 逐规则桶派发：到点才取一条。三种模式桶内都逐条串行（有一条在途就等它），
+            # 保证顺序；per_message 的累加排期因此也不会被打乱。
+            dispatched = False
+            next_at: float | None = None
+            for bucket_key, q in list(self._rule_queues.items()):
+                if q.empty():
+                    continue
+                if self._has_live_queue_task(bucket_key):
+                    # 这个桶还有一条在发：等它结束（结束时 set 唤醒）再取下一跳
+                    continue
+                due = self._queue_due_at(bucket_key, q)
+                if due > now:
+                    next_at = due if next_at is None else min(next_at, due)
+                    continue
+                item = q.get_nowait()
+                self._dec_queue_count(item.get("rule_key", ""))
+                task = asyncio.create_task(
+                    self._send_queue_item(bucket_key, item, now)
+                )
+                self._queue_tasks.setdefault(bucket_key, set()).add(task)
+                task.add_done_callback(
+                    lambda t, k=bucket_key: self._forget_queue_task(k, t)
+                )
+                dispatched = True
+            if dispatched:
+                # 让出事件循环，继续处理其他到点的规则桶
+                await asyncio.sleep(0)
+                continue
+            # 没有立即能发的：睡到最近到期时刻，或等唤醒（新入队 / 桶内发送完成）
+            self._queue_wake.clear()
+            if next_at is None:
+                await self._queue_wake.wait()
+            else:
+                wait = max(0.0, next_at - time.monotonic())
+                try:
+                    await asyncio.wait_for(self._queue_wake.wait(), timeout=wait)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            # 插件终止（terminate 调用 task.cancel()）时正常退出，其余情况不让 worker 挂掉
+            raise
+        except Exception as e:
+            logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列 worker 异常，已恢复继续运行: {e!r}")
+            await asyncio.sleep(1)
+
+
+def _has_live_queue_task(self, bucket_key: str) -> bool:
+    """该桶是否还有未结束的发送任务（已结束但回调尚未清理的不算）。"""
+    return any(not t.done() for t in self._queue_tasks.get(bucket_key, ()))
+
+
+def _forget_queue_task(self, bucket_key: str, task: asyncio.Task) -> None:
+    """发送任务结束时从桶的在途集合移除；集合空了就把桶键一起删掉。"""
+    tasks = self._queue_tasks.get(bucket_key)
+    if tasks is None:
+        return
+    tasks.discard(task)
+    if not tasks:
+        self._queue_tasks.pop(bucket_key, None)
+
+
+async def _send_queue_item(self, bucket_key: str, item: dict, send_started: float) -> None:
+    """发送某个规则桶里的单条消息，结束后更新该桶的下一次可发送时刻。
+
+    失败只记录日志（与旧 worker 一致，单条失败不影响后续消息）；结束时唤醒
+    worker，让它立刻取该桶的下一条（或重算最近的到期时刻）。
+    per_message 模式下时刻记在条目自身的 due_at 上（入队时累加算好），桶级时刻
+    不参与调度。"""
+    try:
+        await self._send_queued_item(item)
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列发送异常: {e}")
+    finally:
+        if self._queue_pacing_mode() != "per_message":
+            self._rule_next_send[bucket_key] = self._queue_next_send_at(
+                bucket_key, send_started, item.get("interval", 0)
+            )
+        self._queue_wake.set()
+
+
+async def _card_rebuilt_chain_for_queue(
+    self, event, sanitized_chain, target: str, at_lookup: bool,
+    at_passthrough: set, header_text: str,
+) -> list | None:
+    """为队列条目备一份「卡片已还原」的链（卡片不可还原或没有卡片时返回 None）。
+
+    队列 worker 到点后先试原生转发；若因记录含「可还原的卡片」而回退，就用这份链
+    重建。只有卡片确实能取回内容时才构建（`_record_card_state` 为 restorable）——
+    取不回的卡片重建也还原不了，那时会保留原生转发或原样发 XML 卡片。
+
+    只有确认需要时才展开——避免给每条队列消息都白做一次完整重建。"""
+    bot = _onebot_bot_of(event)
+    message_id = _native_forward_message_id(event)
+    if bot is None or not message_id:
+        return None
+    try:
+        if await self._record_card_state(bot, message_id) != "restorable":
+            return None
+    except Exception:
+        return None
+    expanded = await _expand_forward_components(
+        event,
+        sanitized_chain,
+        keep_time=bool(self._conf_get("forward_keep_time", True)),
+        card_preview_mode=self._card_preview_mode(),
+        avatar_resolver=(
+            self._forward_node_name_map if self._forward_avatar_enabled() else None
+        ),
+        depth=self._forward_max_depth(),
+        rebuild_card=self._forward_card_auto_rebuild(),
+    )
+    chain = expanded
+    if at_lookup:
+        chain = _sanitize_at_chain_for_target(chain, target, at_passthrough)
+        chain = await self._resolve_at_mentions(chain, target)
+    else:
+        chain = _textify_at_chain(chain)
+    chain = self._degrade_forward_for_target(chain, target)
+    return [Plain(text=header_text)] + chain if header_text else chain
+
+
+async def _send_queued_native(self, item: dict) -> bool:
+    """队列条目优先尝试协议端原生转发；成功（含来源头）返回 True。
+
+    与即时路径一样：来源头必须先发出去，否则退回重建链，避免来源信息丢失。
+    队列延迟期间记录可能已被撤回、message_id 可能已失效，故失败只记 debug。"""
+    info = item.get("native_forward") or {}
+    if not info:
+        return False
+    if not self._native_forward_enabled():
+        return False
+    platform_id = str(info.get("platform_id", "") or "")
+    message_id = str(info.get("message_id", "") or "")
+    target = item["target"]
+    if not platform_id or not message_id:
+        return False
+    # 目标必须仍在同一协议端实例上（规则可能在排队期间被改到别的实例）
+    if str(target).split(":", 1)[0].strip() != platform_id:
+        return False
+    bot = self._bot_of_platform(platform_id)
+    if bot is None:
+        logger.debug(
+            f"[astrbot_plugin_msg_forward_cc] 队列原生转发跳过：取不到协议端 {platform_id}"
+        )
+        return False
+    header_text = item.get("header_text", "") or ""
+    if header_text:
+        try:
+            await self.context.send_message(
+                target, MessageEventResult(chain=[Plain(text=header_text)])
+            )
+        except Exception as e:
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 队列来源头发送失败，"
+                f"改由重建链路一并发送：{e}"
+            )
+            return False
+    if await self._forward_by_message_id(bot, message_id, target):
+        return True
+    if self._native_card_blocked:
+        # 记录里含卡片：重建时必须连带把卡片还原成真正的嵌套记录，否则发出去
+        # 仍是 `[XML消息]`。入队时若已备好「卡片已还原」的链就换用它。
+        card_chain = item.get("card_rebuilt_chain")
+        if card_chain:
+            item["result"] = MessageEventResult(chain=card_chain)
+            item["sanitized_chain"] = card_chain
+    return False
+
+
+async def _send_queued_item(self, item: dict):
+    """发送队列中的单条消息，失败时先尝试重新本地化媒体再重试。
+
+    第一层降级：用 AstrBot 核心 downloader（convert_to_file_path）重新本地化所有
+    媒体组件，覆盖因队列延迟导致源端临时文件路径/短效 URL 过期的问题；
+    超时保护（45s）防止 downloader 挂死阻塞队列；
+    第二层降级：对远程 URL 媒体用裸 aiohttp 下载（_prepare_chain_fallback）兜底。
+    任一成功路径都会从磁盘持久化队列移除该条（uid）。
+    发送前会为链中 Video/File 媒体注册 AstrBot 文件服务 token（每次发送实时注册，
+    避免单次 token 与 300s 过期问题），使跨容器目标端（NapCat）能通过 URL 下载。"""
+    target = item["target"]
+    result = item["result"]
+    uid = item.get("uid", "")
+    # 原生转发快路径（配置 forward_native_relay）：入队时若记下了协议端实例与源
+    # 消息 ID，就先让协议端搬这条记录。记录可能已被撤回或 message_id 已失效，
+    # 失败按预期处理——直接落到下面的重建链，不额外告警。
+    if await self._send_queued_native(item):
+        self._remove_persisted_item(uid)
+        return
+    try:
+        # 发送前：为 Video/File 注册文件服务 URL（Image/Record 由 aiocqhttp 转 base64）
+        outgoing = await _prepare_chain_for_media_urls(result.chain)
+        await self.context.send_message(target, MessageEventResult(chain=outgoing))
+        self._remove_persisted_item(uid)
+    except ValueError as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，转发失败: {e}")
+    except Exception as e:
+        # 协议端调用超时（NapCat sendMsg 等）属瞬时故障：短延迟后重发原链
+        # （媒体 URL 已实时注册、token 尚在有效期内），避免立刻重下载媒体加重超时
+        if _is_send_timeout(e):
+            first_err = e
+            sent_ok, e = await _send_with_timeout_retry(
+                lambda: self.context.send_message(target, MessageEventResult(chain=outgoing))
+            )
+            if sent_ok:
+                self._remove_persisted_item(uid)
+                logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列转发超时（{first_err}），延迟后重试成功")
+                return
+        # 第一层降级：AstrBot 核心重新本地化所有媒体（覆盖本地临时路径过期）
+        try:
+            prepared = await asyncio.wait_for(
+                _prepare_chain_for_forward(item["sanitized_chain"]),
+                timeout=45,
+            )
+            fb_chain = prepared if not item["header_text"] else \
+                [Plain(text=item["header_text"])] + prepared
+            # 重试前同样注册文件服务 URL
+            fb_chain = await _prepare_chain_for_media_urls(fb_chain)
+            await self.context.send_message(target, MessageEventResult(chain=fb_chain))
+            self._remove_persisted_item(uid)
+            logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列转发首次失败（{e}），已重新本地化媒体后重试成功")
+        except asyncio.TimeoutError:
+            logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 队列转发：媒体本地化超时（45s），进入远程 URL 兜底")
+            # 第二层降级：远程 URL 媒体
+            if item.get("has_media"):
+                try:
+                    localized = await _prepare_chain_fallback(
+                        item["sanitized_chain"],
+                        use_proxy=item["use_proxy"],
+                        proxy_url=item["proxy_url"],
+                    )
+                    fb_chain = localized if not item["header_text"] else \
+                        [Plain(text=item["header_text"])] + localized
+                    fb_chain = await _prepare_chain_for_media_urls(fb_chain)
+                    await self.context.send_message(target, MessageEventResult(chain=fb_chain))
+                    self._remove_persisted_item(uid)
+                    logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 队列转发二次降级，已通过远程 URL 本地化后重试成功")
+                except Exception as e3:
+                    logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列转发失败（本地化重试后仍失败）: {e3}")
+            else:
+                logger.error("❌ [astrbot_plugin_msg_forward_cc] 队列转发失败: 媒体本地化超时且无媒体可兜底")
+        except Exception as e2:
+            # 第二层降级：原始兜底，仅处理远程 URL 媒体
+            if item.get("has_media"):
+                try:
+                    localized = await _prepare_chain_fallback(
+                        item["sanitized_chain"],
+                        use_proxy=item["use_proxy"],
+                        proxy_url=item["proxy_url"],
+                    )
+                    fb_chain = localized if not item["header_text"] else \
+                        [Plain(text=item["header_text"])] + localized
+                    fb_chain = await _prepare_chain_for_media_urls(fb_chain)
+                    await self.context.send_message(target, MessageEventResult(chain=fb_chain))
+                    self._remove_persisted_item(uid)
+                    logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 队列转发二次降级，已通过远程 URL 本地化后重试成功")
+                except Exception as e3:
+                    logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列转发失败（本地化重试后仍失败）: {e3}")
+            else:
+                logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列转发失败: {e2}")
+
+
+def _cleanup_old_media(self):
+    """清理超过保留时间的媒体缓存文件。"""
+    retention_hours = int(self._conf_get("queue_media_retention_hours", 0) or 0)
+    if retention_hours <= 0:
+        retention_hours = 24
+    tmp_dir = _get_media_cache_dir()
+    if not tmp_dir.exists():
+        return
+    cutoff = time.time() - retention_hours * 3600
+    deleted = 0
+    for f in tmp_dir.iterdir():
+        if f.is_file() and f.stat().st_mtime < cutoff:
+            try:
+                f.unlink()
+                deleted += 1
+            except OSError:
+                pass
+    if deleted:
+        logger.info(f"[astrbot_plugin_msg_forward_cc] 🧹 已清理 {deleted} 个过期队列媒体缓存文件")
+
+
+async def _periodic_cleanup(self):
+    """每小时清理一次过期媒体缓存。"""
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            self._cleanup_old_media()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass

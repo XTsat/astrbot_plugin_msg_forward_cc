@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
-import main as m
+import astrbot_plugin_msg_forward_cc.core.event_flow as event_flow_mod
+
+import astrbot_plugin_msg_forward_cc.utils.media as media_mod
+
 from astrbot.core.message.components import Forward, Image, Plain
 
 from conftest import FakeBot, FakeEvent, make_plugin, make_rule
@@ -41,7 +44,7 @@ class TestQueueLocalizeMode:
             prepared.append(chain)
             return chain
 
-        monkeypatch.setattr(m, "_prepare_chain_for_queue", fake_prepare)
+        monkeypatch.setattr(event_flow_mod, "_prepare_chain_for_queue", fake_prepare)
         p = _queue_plugin()
         captured = _capture_enqueue(p)
 
@@ -59,7 +62,7 @@ class TestQueueLocalizeMode:
             prepared.append(chain)
             return chain
 
-        monkeypatch.setattr(m, "_prepare_chain_for_queue", fake_prepare)
+        monkeypatch.setattr(event_flow_mod, "_prepare_chain_for_queue", fake_prepare)
         p = _queue_plugin()
         p.config["queue"]["queue_localize_media"] = "always"
         _capture_enqueue(p)
@@ -75,7 +78,7 @@ class TestQueueLocalizeMode:
             prepared.append(chain)
             return chain
 
-        monkeypatch.setattr(m, "_prepare_chain_for_queue", fake_prepare)
+        monkeypatch.setattr(event_flow_mod, "_prepare_chain_for_queue", fake_prepare)
         p = _queue_plugin()
         p.config["queue"]["queue_localize_media"] = "off"
         _capture_enqueue(p)
@@ -94,7 +97,7 @@ class TestQueueLocalizeMode:
             prepared.append(chain)
             return chain
 
-        monkeypatch.setattr(m, "_prepare_chain_for_queue", fake_prepare)
+        monkeypatch.setattr(event_flow_mod, "_prepare_chain_for_queue", fake_prepare)
         p = _queue_plugin()
         _capture_enqueue(p)
 
@@ -108,22 +111,22 @@ class TestQueueLocalizeMode:
 
 class TestLocalizeSkips:
     async def test_base64_image_untouched(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(m, "_MEDIA_CACHE_DIR", tmp_path)
+        monkeypatch.setattr(media_mod, "_MEDIA_CACHE_DIR", tmp_path)
         img = Image(file="base64://QUJD")
 
-        out = await m._prepare_chain_for_queue([img])
+        out = await media_mod._prepare_chain_for_queue([img])
 
         assert out[0] is img
         assert out[0].file == "base64://QUJD"
         assert list(tmp_path.iterdir()) == []
 
     async def test_cached_file_not_copied(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(m, "_MEDIA_CACHE_DIR", tmp_path)
+        monkeypatch.setattr(media_mod, "_MEDIA_CACHE_DIR", tmp_path)
         src = tmp_path / "cached.jpg"
         src.write_bytes(b"x")
         img = Image.fromFileSystem(str(src))
 
-        out = await m._prepare_chain_for_queue([img])
+        out = await media_mod._prepare_chain_for_queue([img])
 
         assert out[0] is img
         assert list(tmp_path.iterdir()) == [src]
@@ -131,12 +134,12 @@ class TestLocalizeSkips:
     async def test_temp_file_is_copied(self, tmp_path, monkeypatch):
         cache = tmp_path / "cache"
         cache.mkdir()
-        monkeypatch.setattr(m, "_MEDIA_CACHE_DIR", cache)
+        monkeypatch.setattr(media_mod, "_MEDIA_CACHE_DIR", cache)
         src = tmp_path / "temp.jpg"
         src.write_bytes(b"x")
         img = Image.fromFileSystem(str(src))
 
-        out = await m._prepare_chain_for_queue([img])
+        out = await media_mod._prepare_chain_for_queue([img])
 
         assert out[0] is not img
         copied = list(cache.iterdir())

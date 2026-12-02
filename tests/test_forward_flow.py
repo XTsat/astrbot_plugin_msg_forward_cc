@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import astrbot_plugin_msg_forward_cc.core.chain as chain_mod
+import astrbot_plugin_msg_forward_cc.core.event_flow as event_flow_mod
+import astrbot_plugin_msg_forward_cc.core.forward as forward_mod
+import astrbot_plugin_msg_forward_cc.core.serialize as serialize_mod
+
 import asyncio
 
 from conftest import FakeBot, FakeCtx, FakeEvent, make_plugin, make_rule
-from astrbot.core.message.components import Plain
+from astrbot.core.message.components import Forward, Nodes, Plain
 
 
 async def _noop():
@@ -296,22 +301,21 @@ class TestCardRebuildFollowsSingleSwitch:
 
     async def _capture_rebuild_flag(self, enabled: bool, native_ok: bool = True):
         """跑一次 forward_message，捕获展开时传入的 rebuild_card。"""
-        import main as m
 
         calls = []
-        original = m._expand_forward_components
+        original = event_flow_mod._expand_forward_components
 
         async def fake_expand(*args, **kwargs):
             calls.append(kwargs.get("rebuild_card"))
             return list(args[1]) if len(args) > 1 else []
 
-        m._expand_forward_components = fake_expand
+        event_flow_mod._expand_forward_components = fake_expand
         try:
             await self._plugin(enabled).forward_message(
-                FakeEvent([m.Forward(id="x")], self._card_bot(native_ok))
+                FakeEvent([Forward(id="x")], self._card_bot(native_ok))
             )
         finally:
-            m._expand_forward_components = original
+            event_flow_mod._expand_forward_components = original
         return calls
 
     async def test_enabled_rebuilds_card(self):
@@ -324,7 +328,7 @@ class TestCardRebuildFollowsSingleSwitch:
         """关闭时：不探测卡片，直接走原生转发。"""
         bot = self._card_bot()
         p = self._plugin(False)
-        await p.forward_message(FakeEvent([__import__("main").Forward(id="x")], bot))
+        await p.forward_message(FakeEvent([Forward(id="x")], bot))
         assert "forward_group_single_msg" in bot.actions()
         # 关掉开关后连探测都不该发
         assert "get_forward_msg" not in bot.actions()
@@ -474,22 +478,19 @@ class TestAtPassthroughPlatforms:
     """额外 @ 透传平台：配置存在分组里，读取必须走分组否则永远取不到。"""
 
     def test_builtin_qq_platforms_present(self):
-        import main as m
 
-        assert "aiocqhttp" in m._at_passthrough_platforms(None)
+        assert "aiocqhttp" in chain_mod._at_passthrough_platforms(None)
 
     def test_extra_platform_appended(self):
-        import main as m
 
-        assert "myqq" in m._at_passthrough_platforms(["myqq"])
+        assert "myqq" in chain_mod._at_passthrough_platforms(["myqq"])
 
     def test_read_from_grouped_config(self):
         """分组配置里的追加平台能被读到（回归：曾直读扁平键导致失效）。"""
         p = make_plugin({"enhance": {"at_passthrough_extra_platforms": ["myqq"]}})
-        import main as m
 
         extra = p._conf_get("at_passthrough_extra_platforms", [])
-        assert "myqq" in m._at_passthrough_platforms(extra)
+        assert "myqq" in chain_mod._at_passthrough_platforms(extra)
 
 
 class TestCardFallbackKeepsRawXml:
@@ -521,21 +522,19 @@ class TestCardFallbackKeepsRawXml:
         return Bot()
 
     async def test_rebuild_keeps_raw_xml_card(self):
-        import main as m
 
-        ev = FakeEvent([m.Forward(id="fid")], self._bot())
-        chain = await m._expand_forward_components(
-            ev, [m.Forward(id="fid")], keep_time=True, depth=2, rebuild_card=True
+        ev = FakeEvent([Forward(id="fid")], self._bot())
+        chain = await forward_mod._expand_forward_components(
+            ev, [Forward(id="fid")], keep_time=True, depth=2, rebuild_card=True
         )
         content = chain[0].nodes[0].content
-        raw = [c for c in content if isinstance(c, m._RawXmlCard)]
+        raw = [c for c in content if isinstance(c, forward_mod._RawXmlCard)]
         assert raw and raw[0].raw == self.CARD_XML
         assert not any(
             isinstance(c, Plain) and "[聊天记录]" in str(c.text) for c in content
         ), "取不回内容时不应再降级成文字占位"
 
     async def test_resolvable_card_becomes_nested_nodes(self):
-        import main as m
 
         class Bot(FakeBot):
             async def call_action(self, action, **params):
@@ -551,21 +550,20 @@ class TestCardFallbackKeepsRawXml:
                     ]}]}}
                 return {"data": {}}
 
-        ev = FakeEvent([m.Forward(id="fid")], Bot())
-        chain = await m._expand_forward_components(
-            ev, [m.Forward(id="fid")], keep_time=True, depth=2, rebuild_card=True
+        ev = FakeEvent([Forward(id="fid")], Bot())
+        chain = await forward_mod._expand_forward_components(
+            ev, [Forward(id="fid")], keep_time=True, depth=2, rebuild_card=True
         )
         content = chain[0].nodes[0].content
-        assert any(isinstance(c, m.Nodes) for c in content)
-        assert not any(isinstance(c, m._RawXmlCard) for c in content)
+        assert any(isinstance(c, Nodes) for c in content)
+        assert not any(isinstance(c, forward_mod._RawXmlCard) for c in content)
 
     def test_raw_xml_card_survives_queue_serialization(self):
-        import main as m
 
-        data = m._serialize_chain([m._RawXmlCard(self.CARD_XML)])
+        data = serialize_mod._serialize_chain([forward_mod._RawXmlCard(self.CARD_XML)])
         assert data and data[0]["t"] == "raw_xml"
-        chain = m._deserialize_chain(data)
-        assert len(chain) == 1 and isinstance(chain[0], m._RawXmlCard)
+        chain = serialize_mod._deserialize_chain(data)
+        assert len(chain) == 1 and isinstance(chain[0], forward_mod._RawXmlCard)
         assert chain[0].raw == self.CARD_XML
 
 
