@@ -171,7 +171,7 @@
 | 额外允许 @ 透传的目标平台 | `at_passthrough_extra_platforms` | list | 默认已含 QQ 系（aiocqhttp/qq_official 等），自建 QQ 适配器在此追加 |
 | 平台名称映射 | `platform_names` | list | 每项 `原始平台名=显示名`（如 `aiocqhttp=QQ`），兼容旧版 `platform_name_map` object 格式自动迁移 |
 
-> 分组职责：`queue` 组同时承载**队列与冷却**（两者都是发送节奏控制：队列限速、冷却去重），组名「发送节奏（队列与冷却）」；`enhance` 组收拢次要增强项（媒体先下载 / @ 昵称反查 / @ 透传平台 / 平台名称映射），默认值即可满足多数场景。
+> 分组职责：`queue` 组同时承载**队列、冷却与定时汇总**（三者都是发送节奏控制：队列限速、冷却去重、定时汇总攒一批合并发送），组名「发送节奏（队列、冷却与定时汇总）」；`enhance` 组收拢次要增强项（媒体先下载 / @ 昵称反查 / @ 透传平台 / 平台名称映射），默认值即可满足多数场景。
 
 **规则模板 `rule`（`rules` 为 template_list，模板键 `__template_key: "rule"`）：**
 
