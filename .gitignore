@@ -214,3 +214,6 @@ __marimo__/
 # 自动化运行产物（执行契约的报告/日志，不属于插件源码）
 .runs/
 RUN_REPORT.md
+
+# 本地误跑 AstrBot 产生的运行时数据目录（插件用户数据只应落在 AstrBot 的 plugin_data）
+data/

@@ -15,9 +15,9 @@ _PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if _PKG_ROOT not in sys.path:
     sys.path.insert(0, _PKG_ROOT)
 
-import astrbot_plugin_msg_forward_cc.main as m
-import pytest
-from astrbot.core.message.components import Forward, Plain
+import astrbot_plugin_msg_forward_cc.main as m  # noqa: E402  必须先补 sys.path 再导入插件包
+import pytest  # noqa: E402
+from astrbot.core.message.components import Forward, Plain  # noqa: E402
 
 
 class FakeBot:
