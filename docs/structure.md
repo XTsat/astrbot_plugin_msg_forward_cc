@@ -114,6 +114,7 @@ astrbot_plugin_msg_forward_cc/
 │   ├── chain.py             # 消息链清洗（@ / File）、@ 透传平台、schema 默认值
 │   ├── serialize.py         # 队列消息链序列化 / 反序列化
 │   ├── queue.py             # _PacedQueue、三种发送节奏、超时重试
+│   ├── digest.py            # 定时汇总（定时队列池）：攒一批按周期合并成一条记录
 │   ├── store.py             # MsgForwardStore（pending.json）
 │   ├── forward.py           # 合并转发展开与重建（节点、卡片、嵌套、头像反查）
 │   ├── config.py            # 配置读取与旧配置迁移

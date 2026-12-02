@@ -1,6 +1,14 @@
 from astrbot.api import logger
 
-from ..domain.constants import _FORWARD_SEND_MODES, _FORWARD_TOTAL_DEPTH, _FORWARD_TOTAL_DEPTH_LIMIT, _FORWARD_TOTAL_DEPTH_MIN
+from ..domain.constants import (
+    _DIGEST_MAX_MINUTES,
+    _DIGEST_MERGE_MIN_COUNT_DEFAULT,
+    _DIGEST_MIN_MINUTES,
+    _FORWARD_SEND_MODES,
+    _FORWARD_TOTAL_DEPTH,
+    _FORWARD_TOTAL_DEPTH_LIMIT,
+    _FORWARD_TOTAL_DEPTH_MIN,
+)
 from .forward import _normalize_card_preview_mode
 from .chain import _schema_default
 
@@ -427,6 +435,46 @@ def _queue_pacing_label(self) -> str:
         "start": "排队逐条发，从开始发送算间隔",
         "per_message": "空闲满一个间隔直接发，否则每条按间隔累加等",
     }.get(self._queue_pacing_mode(), "排队逐条发，从开始发送算间隔")
+
+
+def _digest_interval_for(self, rule: dict) -> int:
+    """解析某条规则生效的定时汇总间隔（分钟），0 表示该规则不走定时汇总。
+
+    规则未设置（键不存在）时继承全局 default_digest_interval_minutes；
+    显式设置为 0 时关闭本规则的定时汇总，语义与 queue_interval_seconds 一致。
+    全局总开关 digest_enabled 关闭时一律返回 0（规则退化为立即转发 / 普通队列）。
+    返回值夹在 [_DIGEST_MIN_MINUTES, _DIGEST_MAX_MINUTES] 之间，避免手填 1 亿分钟。"""
+    if not self._conf_bool("digest_enabled", True):
+        return 0
+    val = rule.get("digest_interval_minutes")
+    if val is None:
+        val = self._conf_get("default_digest_interval_minutes", 0)
+    try:
+        minutes = int(val) if val else 0
+    except (TypeError, ValueError):
+        return 0
+    if minutes <= 0:
+        return 0
+    return max(min(minutes, _DIGEST_MAX_MINUTES), _DIGEST_MIN_MINUTES)
+
+
+def _digest_merge_min_count(self) -> int:
+    """定时汇总的「合并门槛」：本轮攒下的条数达到该值才合并成一条聊天记录。
+
+    少于该值时逐条单独发。1（或更小）= 永远合并，只要池里有消息就打成一个记录。"""
+    try:
+        val = int(self._conf_get("digest_merge_min_count", _DIGEST_MERGE_MIN_COUNT_DEFAULT) or 0)
+    except (TypeError, ValueError):
+        val = _DIGEST_MERGE_MIN_COUNT_DEFAULT
+    return max(val, 1)
+
+
+def _digest_merge_min_label(self) -> str:
+    """合并门槛的中文展示（/mf digest status 用）。"""
+    n = self._digest_merge_min_count()
+    if n <= 1:
+        return "总是合并（不逐条发）"
+    return f"≥{n} 条才合并，少于此数逐条单独发"
 
 
 def _rule_queue_max_size(self, rule: dict) -> int:

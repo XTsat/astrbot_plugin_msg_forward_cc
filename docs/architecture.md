@@ -18,6 +18,7 @@
 | `core/chain.py` | 消息链清洗（@ / File）、@ 透传平台、`_schema_default` |
 | `core/serialize.py` | 队列消息链序列化 / 反序列化 |
 | `core/queue.py` | `_PacedQueue`、三种发送节奏、超时重试、`_send_with_timeout_retry` |
+| `core/digest.py` | 定时汇总（定时队列池）：汇总池入池 / 落盘 / 恢复、到点合并成 Nodes 或逐条发送 |
 | `core/store.py` | `MsgForwardStore`（pending.json） |
 | `core/forward.py` | 合并转发展开与重建、卡片解析、节点序列化、头像反查 |
 | `core/config.py` | 配置读取与旧配置迁移 |
@@ -116,7 +117,7 @@
 ## 插件主体 `MsgForward(star.Star)` 生命周期
 
 - `__init__(self, context, config)`：初始化 data_dir（`StarTools.get_data_dir("msg_forward_cc")`）、`pending_file` / `queue_file`、媒体缓存目录、内存冷却表 `_cooldowns`（key = `source_umo|target_umo` → 结束时间戳）、冷却失效告警去重集合 `_cooldown_warned`、发送队列 `_send_queue`（asyncio.Queue）与按规则积压计数 `_queue_rule_counts`、每个队列桶在途的发送任务 `_queue_tasks`、worker/清理任务句柄、暂停标志 `_queue_paused`、同一来源会话的转发顺序锁 `_forward_order_locks` 与引用计数 `_forward_order_lock_refs`（见 6.5）；随后执行 `_migrate_legacy_umo_lists()`（旧版 list 格式 UMO 字段 → 每行一条 text，修复 WebUI 校验失败，仅在有 list 值时迁移并保存）、`_migrate_config_groups()`（旧分组 `media` / `at` / `platform` 的存量值搬进 `enhance`）、`_migrate_forward_mode()`（旧「原生转发 / 卡片重建」两开关折算成三态 `forward_send_mode`）、`_migrate_forward_layers()`（旧「再展开层数」`forward_max_depth` 折算成「总层数」`forward_total_layers`，+1）与 `_migrate_queue_pacing_mode()`（已移除的 `independent` / `split` 折算成 `per_message` 并保存）
-- `initialize()`：恢复持久化队列（`_restore_persisted_queue`）→ 启动队列 worker → 启动时清理媒体缓存 → 启动每小时定期清理任务
+- `initialize()`：恢复持久化队列（`_restore_persisted_queue`）→ 启动队列 worker → 恢复定时汇总池（`_digest_restore`）→ 启动汇总 worker（`_digest_worker`）→ 启动时清理媒体缓存 → 启动每小时定期清理任务
 - `terminate()`：取消 worker 与清理任务
 
 ## 核心数据流
@@ -126,9 +127,10 @@
 → 匹配 source_umo 命中的所有规则（多源：每行一条 UMO）
 → 清洗链（@ 清洗 → File 清洗 → 无 URL File 调 API 取下载 URL）
 → 合并转发展开（Forward → 拉取内容重建 Nodes，递归展开嵌套记录并保留原始时间；失败/跨平台降级为 [聊天记录]）
-→ 逐规则：启停检查 → 关键词/正则过滤 → 用户黑白名单（按发送者 UID）→ 内容类型筛选（指令消息按 `command` 类型判定，默认不勾=不转发）→ 冷却/队列分支
-→ 逐目标：At 策略（默认文本化 / 反查精确 @）→ 合并转发目标平台降级 → 前置来源头 → 发送（或入队）
+→ 逐规则：启停检查 → 关键词/正则过滤 → 用户黑白名单（按发送者 UID）→ 内容类型筛选（指令消息按 `command` 类型判定，默认不勾=不转发）→ 定时汇总 / 冷却 / 队列分支
+→ 逐目标：At 策略（默认文本化 / 反查精确 @）→ 合并转发目标平台降级 → 前置来源头 → 发送（或入池 / 入队）
 → 失败三级兜底重试（超时重试 → 媒体本地化 → 远程 URL）→ 冷却写入 / 队列 worker 按间隔发送
+→ 定时汇总：池子到点由 digest worker 取出，攒够门槛合并成一条 Nodes、否则逐条发（失败留池等下轮）
 ```
 
 ---
@@ -141,6 +143,7 @@
 - 同一来源会话的转发按到达顺序串行（`_forward_order_locks`，见 6.5）：AstrBot 每条消息事件一个 task，聊天记录展开 / 媒体本地化较慢，不串行化时后到的消息会先入队、先发送。三种模式入队顺序一致；`finish` / `start` 桶内逐条串行、顺序有保证，`per_message` 空闲满一个间隔时直接发、否则按间隔累加等，三种模式桶内都逐条串行。不同来源仍并发处理；存储层注释「无锁简化」（单写者）
 - 媒体转发默认不下载（`download_media_before_send=false`），跨设备转发提示找不到文件时才开启；NapCat 等容器场景读不到源端本地路径时依赖 File URL + 文件服务
 - 队列模式下媒体默认按需本地化（`_prepare_chain_for_queue` + `queue_localize_media`，不受 `download_media_before_send` 影响）：auto（默认）下原生转发的记录入队前不下载，其余媒体只拷贝可能失效的本地临时路径 / 远程 URL，已在插件缓存或自带 base64 的跳过；设为 always 恢复「全部本地化」，设为 off 则完全不本地化（最快，但队列延迟后源端临时文件被清理 / URL 过期会导致发送失败，失败后仍走重下与占位兜底）。发送前用文件服务实时注册 URL（NapCat 跨容器 + 短效 token 双重问题）
+- 定时汇总（定时队列池，`core/digest.py`）：规则设 `digest_interval_minutes > 0` 后，消息不进即时发送、也不进队列，而是按「规则 + 目标会话」入池（`_digest_enqueue`），周期到点由 `_digest_worker` 交给 `_digest_flush`：池内条数 ≥ `digest_merge_min_count` 且目标平台能发 `Nodes` 时合并成**一条**合并转发（节点发送者用入池时记下的昵称 / UID，非数字 UID 填 `0`），否则逐条单独发（各自带来源信息头）。池子的 `due_at` 用 wall clock，重启后仍能算到点；`digest.json` 落盘、`initialize` 恢复，停机错过的池子启动后立刻补发。只有当批消息**全部**发送成功才从池里移除，失败的消息留下、`due_at` 顺延一个周期重试；合并中途失败时未发出的部分退回逐条发。汇总优先于队列间隔与冷却（汇总本身在按时限流），同时设置时日志告警一次；媒体在入池时按 `queue_localize_media` 预算本地化（等一个周期后源端临时文件已失效）
 - 队列持久化恢复（`_restore_persisted_queue`）在 `initialize()` 中执行，恢复后按 `rule_key` 重算规则级积压计数，上限判断保持有效；无法还原的空条目（旧版未序列化合并转发）从 `queue.json` 清除，避免永久残留
 - 合并转发（聊天记录）：`Forward` 组件只携带源会话的 resId，直接透传会在目标端生成打不开的卡片（并露出 `#000000`、`34` 等模板字段），因此必须要么让协议端原生转发、要么拉取内容重建 `Nodes` 再发送；只有 `aiocqhttp` / `satori` 目标能发送 `Nodes`，其他平台降级为文本
 - 合并转发的发送方式（`forward_send_mode`）：auto（默认）/ native / rebuild；auto 与 native 都允许原生快路径，rebuild 强制逐条重建。升级时由 `_migrate_forward_mode()` 把旧的 `forward_native_relay` / `forward_card_auto_rebuild` 折算过来（原生关 → rebuild；原生开 + 卡片重建关 → native；都开 → auto）。原生快路径：整条消息恰好只有一个 `Forward`、规则勾选了「其他」类型（聊天记录归入该类型）、目标 UMO 的平台 ID 与 `event.get_platform_id()` 相同（同一协议端实例）、双方都是 `aiocqhttp`、能取到 `message_obj.message_id`、目标会话 ID 是数字时，直接调 `forward_group_single_msg`（群）或 `forward_friend_single_msg`（私聊）让协议端搬运源消息，完全跳过拉取与重建——记录内容、发送者身份、嵌套层数与内嵌卡片都原样保留。任一前提不满足或 action 抛错就静默回退到重建链路，所以它只是快路径，不是唯一路径。判断「单条记录」用的是**原始**消息链（`sanitized_chain`）而不是内容类型筛选后的链：原生转发搬的是整条源消息，混排了文字 / 图片时即使筛选后只剩一条 `Forward` 也不能走这条路；「其他」类型同理必须显式检查，否则会绕过重建链路的类型筛选。**原生模式下，记录里含「聊天记录」卡片时是否让路，由「能不能还原」决定**（`_forward_card_auto_rebuild()`，即 auto/rebuild 为 true）：`_record_card_state` 先用 `get_msg` 取 `forward.id`、再 `get_forward_msg` 拿到节点，对每张卡片的 `m_resid` / `m_fileName` 各试一次 `get_forward_msg`——全部能取回才返回 `restorable`，此时才放弃原生转发、改走重建并还原卡片（协议端原生转发会把 xml 段原样搬到目标群，QQ 客户端不解析记录里的 xml 段，只显示 `[XML消息]` 且点不开）；任一张取不回就返回 `unresolvable`，**保留原生转发**（重建同样还原不了，只会把卡片降级——SnowLuma 对只剩 `m_fileName` 的卡片一律 `retcode=100`，实测 6/6 取不回）。配置关闭时直接返回 `none`，不探测卡片、一律走原生转发。**注意「放弃原生转发」与「重建时还原卡片」是两件事**：因卡片回退时用 `_native_card_blocked` 标记，展开时 `rebuild_card` 跟随配置（队列路径由入队时备好的 `card_rebuilt_chain` 兜底）。重建时卡片确实取不回，`_resolve_forward_cards` 会把占位换成 `_RawXmlCard` 原样发 XML 卡片（保住外观 / 标题 / 条数），只有原始 XML 为空才退回 `_forward_card_text` 文字占位。注意 `get_forward_msg` **只认记录 ID，不认 message_id**，直接传 message_id 会返回「download forward message payload is empty」。队列模式同样优先尝试：入队时把「协议端实例 ID + 源消息 ID」记进队列条目（`native_forward` 字段，随 `queue.json` 持久化），worker 到点后先试原生转发，记录已被撤回或 `message_id` 失效时静默回退重建（`_send_queued_native`，来源头仍须先发出去，否则回退）。由于展开结果现在按需计算（`_expanded_chain` / `_filtered_chain` / `_message_chain` 三级惰性缓存），命中快路径时 `get_forward_msg` 一次都不会被调用。**内容类型筛选的语义不能变**：原始链里的一条 `Forward` 归「其他」，展开失败后会变成「文字」占位——两者命中不同类型，所以链里有 `Forward` 时必须等展开之后再筛，不能提前按原始链判定（`tests/test_forward_regress.py::TestContentTypeWithForward` 用 6 组「类型 × 展开成败」矩阵锁住这一点）

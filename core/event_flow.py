@@ -97,6 +97,25 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
             queue_interval = self._queue_interval_for(rule)
             if queue_interval > 0 and not self._conf_get("queue_enabled", True):
                 queue_interval = 0
+            # 定时汇总间隔（分钟）：> 0 时消息先进汇总池，周期到点再合并成一条记录发出
+            digest_minutes = self._digest_interval_for(rule)
+            if digest_minutes > 0 and (queue_interval > 0 or cooldown_sec > 0):
+                warned = getattr(self, "_digest_warned", None)
+                if warned is None:
+                    warned = self._digest_warned = set()
+                if rule_key not in warned:
+                    warned.add(rule_key)
+                    skipped = []
+                    if queue_interval > 0:
+                        skipped.append(f"队列间隔 ⏳{queue_interval}s")
+                    if cooldown_sec > 0:
+                        skipped.append(f"冷却 ❄{cooldown_sec}s")
+                    logger.warning(
+                        f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 #{rid}（{self._rule_name(rule)}）"
+                        f"同时设置了定时汇总 ⏱{digest_minutes} 分钟 与 {' / '.join(skipped)}："
+                        f"定时汇总优先，{'、'.join(skipped)}被跳过（汇总本身按时限流）。"
+                        f"如只想逐条发送请关闭定时汇总（/mf digest set {rid} 0）"
+                    )
             # 队列模式下冷却检查与写入都会被跳过（队列分支先于冷却检查 continue），冷却实际失效；
             # 同时配置两者容易误判，按 rule_key 只告警一次
             if queue_interval > 0 and cooldown_sec > 0 and rule_key not in self._cooldown_warned:
@@ -177,15 +196,17 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                 )
                 # 队列模式不在这里发：把协议端实例与源消息 ID 记进队列条目，
                 # 由 worker 到点后先试原生转发、失败再回退重建（记录可能已撤回）
+                # 定时汇总模式下不记原生转发信息：汇总出来的是重建的合并记录，
+                # 协议端逐条搬运和「合并成一条记录」是两条互斥的路
                 queue_native_info = (
                     {
                         "platform_id": str(event.get_platform_id() or ""),
                         "message_id": _native_forward_message_id(event),
                     }
-                    if native_ready and queue_interval > 0
+                    if native_ready and queue_interval > 0 and digest_minutes <= 0
                     else None
                 )
-                if native_ready and queue_interval <= 0:
+                if native_ready and queue_interval <= 0 and digest_minutes <= 0:
                     if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):
                         continue
                     header_ok = True
@@ -230,6 +251,35 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                 base_chain = self._degrade_forward_for_target(base_chain, target)
                 target_header = "" if header_sent else header_text
                 new_chain = base_chain if not target_header else [Plain(text=target_header)] + base_chain
+
+                # 定时汇总模式：消息先攒进池子，周期到点再合并成一条聊天记录发出。
+                # 不立即发、不进队列、不占冷却（汇总本身就在按时限流）。
+                # 媒体按 queue_localize_media 策略预算本地化：消息要在池子里等一个周期，
+                # 源端临时文件与短效 URL 那时基本都失效了。
+                if digest_minutes > 0:
+                    digest_chain = base_chain
+                    if self._queue_localize_mode() != "off":
+                        try:
+                            digest_chain = await _prepare_chain_for_queue(
+                                base_chain, use_proxy=use_proxy, proxy_url=proxy_url,
+                            )
+                        except Exception as e:
+                            logger.warning(
+                                f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总消息媒体本地化失败，"
+                                f"按原链入池（到点发送失败会重试）：{e}"
+                            )
+                    self._digest_enqueue(
+                        target, digest_chain, header_text,
+                        rule_key=rule_key, rule_label=f"#{rid}",
+                        source_umo=source_umo,
+                        sender_name=str(event.get_sender_name() or ""),
+                        sender_id=str(event.get_sender_id() or ""),
+                        interval_minutes=digest_minutes,
+                        has_media=await _has_media(),
+                        show_source=not bool(rule.get("hide_header", self._conf_get("default_hide_header", False))),
+                        use_proxy=use_proxy, proxy_url=proxy_url,
+                    )
+                    continue
 
                 # 队列模式：按 queue_localize_media 策略决定入队前是否本地化媒体，
                 # 再交给后台 worker 按间隔依次转发

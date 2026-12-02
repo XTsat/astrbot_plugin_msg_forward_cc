@@ -178,6 +178,12 @@
             "type": "string",
             "hint": "仅开启代理时生效，如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080。",
             "default": ""
+          },
+          "digest_interval_minutes": {
+            "description": "定时汇总周期（分钟）",
+            "type": "int",
+            "hint": "仅本规则生效：周期内到达的消息先攒着，到点合并成一条聊天记录发出；0=关闭该规则的定时汇总；不填继承全局。",
+            "default": 0
           }
         }
       }
@@ -440,6 +446,24 @@
         "type": "int",
         "hint": "队列媒体缓存保留小时数，0=默认 24；重启时全部清理。",
         "default": 24
+      },
+      "digest_enabled": {
+        "description": "定时汇总总开关（默认开启）",
+        "type": "bool",
+        "hint": "规则设置了汇总周期即进入定时汇总：周期内消息先攒着，到点合并成一条聊天记录发出。关闭后所有规则按普通流程（队列 / 立即）转发，可作紧急刹车。",
+        "default": true
+      },
+      "default_digest_interval_minutes": {
+        "description": "默认定时汇总周期（分钟）",
+        "type": "int",
+        "hint": "新建规则的默认汇总周期，每满该分钟把攒下的消息合并发一次；0=关闭定时汇总。",
+        "default": 0
+      },
+      "digest_merge_min_count": {
+        "description": "定时汇总的合并门槛（条）",
+        "type": "int",
+        "hint": "攒下的条数达到该值才合并成一条聊天记录发出；少于该值改为逐条单独发（1=总是合并）。",
+        "default": 2
       }
     }
   },

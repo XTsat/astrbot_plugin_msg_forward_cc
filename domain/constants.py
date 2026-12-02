@@ -170,3 +170,20 @@ _QQ_TARGET_PLATFORMS = {
     "aiocqhttp", "qq_official", "qq_official_webhook",
     "onebot", "napcat", "llonebot", "lagrange",
 }
+
+
+# ----- 定时队列池（定时汇总）：攒一批消息，按周期合并成一条聊天记录发出 -----
+
+# 汇总周期下限 / 上限（分钟）：1 分钟起，最长 24 小时
+_DIGEST_MIN_MINUTES = 1
+
+_DIGEST_MAX_MINUTES = 1440
+
+# 「少于多少条就不合并、逐条单独发」的默认门槛（条）：1 = 永远合并
+_DIGEST_MERGE_MIN_COUNT_DEFAULT = 2
+
+# 单个汇总池的硬上限（条）：超过后丢弃新消息，避免无人值守时无限膨胀
+_DIGEST_MAX_POOL_ITEMS = 500
+
+# 一条合并转发的节点数上限（超出拆成多条记录依次发，协议端对单条记录的条数有限制）
+_DIGEST_MAX_NODES = 100

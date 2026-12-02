@@ -156,6 +156,9 @@
 | 发送队列总长度上限 | `queue_max_size` | int, 0 | **全部规则合计**的队列积压上限，0=不限制；与规则级独立上限同时生效（先判总上限、再判规则级） |
 | 队列媒体本地化 | `queue_localize_media` | string, auto | auto=原生转发的记录入队前不下载（发送时由协议端搬运，用不到重建链），其余媒体只拷贝可能失效的本地临时路径 / 远程 URL，自带 base64 与已在缓存的跳过；always=全部本地化（回退链最稳）；off=不本地化（最快，队列延迟后源文件被清理可能导致发送失败，失败后仍有重下/占位兜底） |
 | 队列发送节奏 | `queue_pacing_mode` | string, start | finish=上一条发送完成 + 间隔（含本地重建 / 发送 / 降级重试耗时，慢记录把后面整体推后；桶内逐条串行；空闲时第一条立即发）；start=上一条开始发送（worker 派发）+ 间隔，它耗时超过间隔时下一条在它发完后立即补发（桶内逐条串行；空闲时第一条立即发）；per_message=**队列空闲满一个间隔时直接发**（从没发过、或距上一条已够久），否则 `due = max(到达时刻, 上一条计划时刻 + 间隔)`，连发即 90s、180s、270s…；计划时刻入队时定死（`_PacedQueue.last_due`），重建 / 发送耗时多久都不改它，桶内仍逐条串行（顺序不变）；兼容早期别名 legacy（=finish）与已移除的 independent / split（都折算成 per_message） |
+| 定时汇总总开关 | `digest_enabled` | bool, true | 规则设了汇总周期即进入定时汇总（周期内消息攒着不发，到点合并成一条聊天记录）；关闭后所有规则按普通流程（队列 / 立即）转发，可作紧急刹车 |
+| 默认定时汇总周期（分钟） | `default_digest_interval_minutes` | int, 0 | 规则未显式设置 `digest_interval_minutes` 时继承；0=关闭定时汇总 |
+| 定时汇总合并门槛（条） | `digest_merge_min_count` | int, 2 | 攒下的条数达到该值才合并成一条聊天记录；少于该值逐条单独发；1=总是合并 |
 | 发送媒体前先下载到本地 | `download_media_before_send` | bool, false | 跨设备转发提示找不到文件时才开启 |
 | 转发聊天记录时保留原始发送时间 | `forward_keep_time` | bool, true | 关闭则聊天记录里每条消息显示为转发时的时间 |
 | 合并记录的发送方式 | `forward_send_mode` | string, auto | auto=自动（能原生就原生，含可还原卡片时改走重建还原）/ native=优先原生（不因卡片改走重建）/ rebuild=优先重建（逐条重写，卡片尽量还原）；旧开关 `forward_native_relay` / `forward_card_auto_rebuild` 升级时自动折算 |
@@ -186,6 +189,7 @@
 | 转发冷却时间（秒） | `cooldown_seconds` | int, 0 | 0=关闭本规则冷却；不填（删除字段）=继承全局默认 |
 | 发送队列间隔（秒） | `queue_interval_seconds` | int, 0 | > 0 且 `queue_enabled` 时进入队列模式；不填=继承全局默认 |
 | 发送队列长度（条） | `queue_max_size` | int, 0 | 本规则独立积压上限（一条多目标转发会计入多次）；0 或不填=不限制（仅受全局总上限约束） |
+| 定时汇总周期（分钟） | `digest_interval_minutes` | int, 0 | > 0 且 `digest_enabled` 时进入定时汇总模式；0=关闭该规则汇总；不填=继承全局默认。同时设了队列间隔 / 冷却时以汇总为准（后两者被跳过，日志告警一次） |
 | 发送媒体前先下载到本地 | `download_media_before_send` | string, inherit | inherit / true / false 三态，强制覆盖全局 |
 | 转发的内容类型 | `content_types` | list(checkbox) | 非空覆盖全局默认（含 `command`=指令）；全部不勾选=继承全局；勾上 `command` 才转指令消息 |
 | [增强] 按昵称反查 @ 对象 | `at_nickname_lookup` | string, inherit | inherit / true / false 三态 |
@@ -199,6 +203,7 @@
 | `pending.json` | 绑定码暂存 | 原子写入；绑定码一次性（pop 即删） |
 | `queue.json` | 发送队列持久化 | 入队消息同步落盘，重启/重载后 `_restore_persisted_queue` 恢复；条目记录 `rule_key`（稳定规则标识）与序列化链 |
 | `media/` | 队列媒体缓存 | 重启/重载不丢；按 `queue_media_retention_hours` 定期清理（每小时），重启时全清 |
+| `digest.json` | 定时汇总池持久化 | 入池消息同步落盘（`{"pools": {pool_key: {target, rule_key, due_at, interval_minutes, items}}}`），重启/重载后 `_digest_restore` 恢复；过期的池子保留原 `due_at`，worker 启动后立刻补发 |
 
 > 本项目存储层是**单进程无锁简化**（见 2.6）：数据量小、单写者。若未来出现跨任务并发写同一文件，必须加 `asyncio.Lock`，并保持原子写入与 `encoding="utf-8"` + `ensure_ascii=False`。
 
@@ -206,6 +211,6 @@
 
 - 统一 `self.config.get(key, default)` 读取，防御式转换（`int(...)` 包 `(TypeError, ValueError)`）
 - 只读已知字段、丢弃未知字段：`settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}`（本项目的配置读取分散在多个专有方法里，规则级字段逐个走下方列出的解析方法，不做整体重写）
-- 全局开关类字段也走专有方法：`_card_preview_mode()`（`forward_card_preview`，返回归一化后的模式字符串）、`_forward_avatar_enabled()`（`forward_node_avatar`）、`_forward_total_depth()`（`forward_total_layers`，总层数含最外层，钳制 1~10）、`_forward_max_depth()`（= 总层数 − 1，内部展开函数用的「还能再展开几层」）、`_forward_send_mode()`（`forward_send_mode`，返回 auto / native / rebuild；键缺失时按旧两开关推导）、`_native_forward_enabled()`（是否为 auto/native）、`_forward_card_auto_rebuild()`（是否为 auto/rebuild，即重建时是否尝试还原卡片）、`_queue_localize_mode()`（`queue_localize_media`，返回 auto / always / off，未知值回退 auto；auto 下原生转发条目入队前不本地化）、`_queue_pacing_mode()`（`queue_pacing_mode`，返回 finish / start / per_message，早期别名 legacy / split 会归一化——independent / split 折算成 per_message，未知值回退 start）、`_queue_due_at()`（某队列桶队首条目的可发送时刻：per_message 只取条目自带的 `due_at`（不参与桶级下限），其余只读桶级 `_rule_next_send`，无记录=0=立即可发）与 `_queue_pacing_label()`（状态展示）、`_conf_bool()`（布尔配置解析，兼容字符串 false）；唤醒词走模块级 `_global_wake_prefixes()`（只读 AstrBot 全局 `wake_prefix`）
-- 规则级字段解析统一走专有方法：`_cooldown_for(rule)`（未设置=继承全局、显式 0=关闭）、`_queue_interval_for(rule)`、`_rule_queue_max_size(rule)`、`_should_download_media(rule)`、`_should_at_lookup(rule)`、`_at_lookup_ttl()`；内容类型走模块级 `_content_types_for(rule, config)`
+- 全局开关类字段也走专有方法：`_card_preview_mode()`（`forward_card_preview`，返回归一化后的模式字符串）、`_forward_avatar_enabled()`（`forward_node_avatar`）、`_forward_total_depth()`（`forward_total_layers`，总层数含最外层，钳制 1~10）、`_forward_max_depth()`（= 总层数 − 1，内部展开函数用的「还能再展开几层」）、`_forward_send_mode()`（`forward_send_mode`，返回 auto / native / rebuild；键缺失时按旧两开关推导）、`_native_forward_enabled()`（是否为 auto/native）、`_forward_card_auto_rebuild()`（是否为 auto/rebuild，即重建时是否尝试还原卡片）、`_queue_localize_mode()`（`queue_localize_media`，返回 auto / always / off，未知值回退 auto；auto 下原生转发条目入队前不本地化）、`_queue_pacing_mode()`（`queue_pacing_mode`，返回 finish / start / per_message，早期别名 legacy / split 会归一化——independent / split 折算成 per_message，未知值回退 start）、`_digest_interval_for(rule)`（`digest_interval_minutes`：缺键继承全局、显式 0=关闭、总开关 `digest_enabled` 关闭时恒 0、结果夹在 1~1440 分钟）、`_digest_merge_min_count()`（`digest_merge_min_count`，0/负数视为 1）、`_digest_merge_min_label()`（状态展示）、`_queue_due_at()`（某队列桶队首条目的可发送时刻：per_message 只取条目自带的 `due_at`（不参与桶级下限），其余只读桶级 `_rule_next_send`，无记录=0=立即可发）与 `_queue_pacing_label()`（状态展示）、`_conf_bool()`（布尔配置解析，兼容字符串 false）；唤醒词走模块级 `_global_wake_prefixes()`（只读 AstrBot 全局 `wake_prefix`）
+- 规则级字段解析统一走专有方法：`_cooldown_for(rule)`（未设置=继承全局、显式 0=关闭）、`_queue_interval_for(rule)`、`_digest_interval_for(rule)`、`_rule_queue_max_size(rule)`、`_should_download_media(rule)`、`_should_at_lookup(rule)`、`_at_lookup_ttl()`；内容类型走模块级 `_content_types_for(rule, config)`
 

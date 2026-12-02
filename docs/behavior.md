@@ -46,6 +46,14 @@
 | `mf queue set <编号> inherit` | 管理员 | 重置为继承全局默认 |
 | `mf queue clear` | 管理员 | 清空积压队列与媒体缓存 |
 | `mf queue pause` / `resume` | 管理员 | 暂停/恢复队列消费 |
+| `mf digest status` | 管理员 | 查看定时汇总状态：总开关/默认周期/合并门槛/待发条数 + 各汇总池（规则/目标/攒下的条数/下一轮）表格 |
+| `mf digest on` / `off` | 管理员 | 定时汇总总开关（关闭后新消息走普通流程，已攒下的仍按周期发出） |
+| `mf digest interval <分钟>` | 管理员 | 设置全局默认汇总周期（0=关闭） |
+| `mf digest set <编号> <分钟>` | 管理员 | 设置某规则汇总周期（0=关闭该规则汇总） |
+| `mf digest set <编号> inherit` | 管理员 | 重置为继承全局默认 |
+| `mf digest min <条数>` | 管理员 | 合并门槛：少于该条数不合并、逐条单独发（1=总是合并） |
+| `mf digest flush` | 管理员 | 立即发送各汇总池攒下的消息（不等周期到点） |
+| `mf digest clear` | 管理员 | 丢弃攒下还没发的消息 |
 
 **README 命令表格式**：README 的命令表至少包含「指令 / 说明」两列；同一组命令存在权限差异时加「权限」列（取值：全部 / 管理员）。新增或修改命令时，本表、`/mf help` 树与 README 命令表三处同步。
 
@@ -80,16 +88,19 @@
 逐规则流程：
 1. 跳过 `enabled=false` 规则；`_should_forward(event, rule)` 过滤检查（关键词 / 正则，规则级优先，inherit 继承全局）；`_should_forward_by_sender(event, rule)` 用户黑白名单检查（按发送者，见 6.6）；指令消息不走这里，由下一步的内容类型判定
 2. 内容类型筛选 `_content_types_for` + `_filter_chain_by_types(..., is_command)`（事件级 `_command_name(event)` 识别一次，指令消息整体按 `command` 类型判定）；过滤后为空则跳过（不转发、不占冷却）——指令消息默认就死在这一步
-3. 队列分支：`queue_interval > 0` 且 `queue_enabled` 时消息不直接发送而是入队 `_enqueue_send`（**先于冷却检查**），由后台 worker 按间隔依次发送；入队前两级上限检查——先全局 `queue_max_size`（总上限），再规则级 `queue_max_size`，任一达到即丢弃并记录 error 日志。入队前的媒体本地化按 `queue_localize_media` 策略（`_queue_localize_mode`）：auto 下命中原生转发的记录跳过本地化（worker 成功时用不到重建链），其余只拷贝可能失效的媒体；always 全部本地化；off 完全不本地化
-4. 冷却检查 `_cooldown_for(rule)`：规则显式值优先（0=关闭本规则冷却），未设置时继承 `default_cooldown_seconds`；冷却期间跳过（冷却表纯内存，key = `source_umo|target_umo`）
-5. 主链：默认透传 `sanitized_chain`（媒体交给目标端自行下载）；`download_media_before_send` 开启时先 `_prepare_chain_for_forward` 本地化
-6. 逐目标：At 策略（反查开启且选中 @ 类型 → `_sanitize_at_chain_for_target` + `_resolve_at_mentions` 精确 @；默认 → `_textify_at_chain` 转文本）；`_degrade_forward_for_target` 在目标平台不支持 `Nodes` 时把合并转发降级为 `[聊天记录]` 文本；`_should_attach_header` 判定后前置来源头（末尾 `\n\n\u200b` 零宽空格避免连续换行问题）
-7. `self.context.send_message(target, event.chain_result(new_chain))` 发送，成功后写入冷却时间戳；单目标失败不影响其他目标
-8. 失败三级兜底：① 超时类失败（`_is_send_timeout`）先用 `_send_with_timeout_retry` 原链短延迟（3s）重发至多 2 次；② 仍失败 → AstrBot 核心重新本地化所有媒体重试；③ 仍失败且含媒体 → `_prepare_chain_fallback`（远程 URL 本地化，走规则级代理三态）重试；仍失败记录错误
+3. 定时汇总分支：`digest_interval > 0`（规则 `digest_interval_minutes`，缺键继承 `default_digest_interval_minutes`，且总开关 `digest_enabled` 开启）时消息**既不立即发也不进队列**，而是入池 `_digest_enqueue`（**先于冷却检查与原生转发快路径**），按「规则 + 目标会话」分池攒着；周期到点由 `_digest_worker` 取池发送。池内条数 ≥ `digest_merge_min_count`（默认 2）时合并成**一条**合并转发（`Nodes`，节点发送者取入池时的昵称 / UID，非数字 UID 填 0）发出，少于门槛或目标平台不支持 `Nodes` 时改为逐条单独发。入池前媒体按 `queue_localize_media` 预算本地化（消息要在池里等一个周期，源端临时文件届时已失效）；两级上限沿用全局 `queue_max_size`（与队列共用一个总上限）与单池硬上限 `_DIGEST_MAX_POOL_ITEMS`。定时汇总优先于队列间隔与冷却，同时设置时按 `_digest_warned`（rule_key 去重）告警一次
+4. 队列分支：`queue_interval > 0` 且 `queue_enabled` 时消息不直接发送而是入队 `_enqueue_send`（**先于冷却检查**），由后台 worker 按间隔依次发送；入队前两级上限检查——先全局 `queue_max_size`（总上限），再规则级 `queue_max_size`，任一达到即丢弃并记录 error 日志。入队前的媒体本地化按 `queue_localize_media` 策略（`_queue_localize_mode`）：auto 下命中原生转发的记录跳过本地化（worker 成功时用不到重建链），其余只拷贝可能失效的媒体；always 全部本地化；off 完全不本地化
+5. 冷却检查 `_cooldown_for(rule)`：规则显式值优先（0=关闭本规则冷却），未设置时继承 `default_cooldown_seconds`；冷却期间跳过（冷却表纯内存，key = `source_umo|target_umo`）
+6. 主链：默认透传 `sanitized_chain`（媒体交给目标端自行下载）；`download_media_before_send` 开启时先 `_prepare_chain_for_forward` 本地化
+7. 逐目标：At 策略（反查开启且选中 @ 类型 → `_sanitize_at_chain_for_target` + `_resolve_at_mentions` 精确 @；默认 → `_textify_at_chain` 转文本）；`_degrade_forward_for_target` 在目标平台不支持 `Nodes` 时把合并转发降级为 `[聊天记录]` 文本；`_should_attach_header` 判定后前置来源头（末尾 `\n\n\u200b` 零宽空格避免连续换行问题）
+8. `self.context.send_message(target, event.chain_result(new_chain))` 发送，成功后写入冷却时间戳；单目标失败不影响其他目标
+9. 失败三级兜底：① 超时类失败（`_is_send_timeout`）先用 `_send_with_timeout_retry` 原链短延迟（3s）重发至多 2 次；② 仍失败 → AstrBot 核心重新本地化所有媒体重试；③ 仍失败且含媒体 → `_prepare_chain_fallback`（远程 URL 本地化，走规则级代理三态）重试；仍失败记录错误
 
 **队列模式下的冷却（有意设计，非 bug）**：队列分支先于冷却检查 `continue`，冷却判断与写入只在即时发送路径执行、后台 worker 不读 `_cooldowns`，因此规则同时配置冷却与队列间隔时冷却**实际失效**，只有队列间隔在限流；`_cooldown_ignored(rule)` 判定（`queue_enabled` 开启且规则队列间隔 > 0），`_format_rules` / `cmd_filter_list` 显示 `❄失效(队列中)` / `❄Ns（队列中失效）` 标记，`forward_message` 按 `_cooldown_warned`（rule_key 去重）只告警一次。
 
 **队列 worker（`_queue_worker` / `_send_queue_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶，worker 只做派发；三种模式桶内都逐条串行（同一时刻最多一个在途发送，`_queue_tasks` 按桶记录在途任务集合），不同规则之间始终并行。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）、per_message 按条目自带的 `due_at`（入队时算好：队列空闲满一个间隔则取到达时刻直接发，否则取「上一条计划时刻 + 间隔」，`_queue_due_at` + `_PacedQueue.head_due`）派发；桶内仍逐条串行，因此实际发出只会晚于计划、不会早，顺序不变；`_rule_next_send` 对 per_message 不参与调度。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
+
+**定时汇总 worker（`_digest_worker` / `_digest_flush` / `_digest_send_merged` / `_digest_send_individually`）**：汇总池结构为 `pool_key（rule_key=>target）→ {target, rule_key, rule_label, due_at, interval_minutes, items}`，`due_at` 用 wall clock（epoch 秒），重启后仍能算到点。worker 每轮扫描全部池子，把到点（`due_at <= now`）的交给 `_digest_flush` 异步执行，同一池通过 `_digest_inflight` 只允许一个在途 flush；没有到点的池就睡到最近一次到期时刻，新消息入池 `_digest_wake.set()` 唤醒。`_digest_flush` 按门槛决定合并 / 逐条：合并走 `_digest_send_merged`（节点数超过 `_DIGEST_MAX_NODES` 时拆成多条记录、每批都带汇总头与「第 i/n 部分」，中途失败未发出的部分退回逐条发），逐条走 `_digest_send_individually`（各自带自己的来源信息头）；发送成功（`_digest_send_chain`，先注册文件服务 URL，失败重新本地化媒体再试一次）才把消息从池里移除，失败留在池中、`due_at` 顺延一个周期后重试。汇总头 `_digest_summary_text` 写周期 + 条数（+ 来源会话 / 规则名 / 分批序号），来源会话只在该条 `show_source`（规则未开「隐藏来源头」）时列出。池随 `digest.json` 落盘（`_digest_save` / `_digest_load`），`initialize` 时 `_digest_restore` 恢复，停机错过的池子保留过期 `due_at`，worker 启动后立刻补发。
 
 **三种节奏的实际发出时刻（间隔 1s、每条发送调用很快时实测；三种都桶内串行）**：
 

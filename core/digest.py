@@ -1,0 +1,536 @@
+"""定时队列池（定时汇总）：把一段时间内收到的消息攒起来，按周期合并成一条聊天记录发出。
+
+与「发送队列」（`core/queue.py`，逐条限速）互补：队列关心「一条一条慢慢发」，
+定时汇总关心「攒一批一起发」。规则把 `digest_interval_minutes` 设成 > 0 后，这段时间
+内到达的消息不再立即转发、也不进队列，而是先落进按「规则 + 目标会话」归集的池子；
+周期到点时：
+
+- 池内条数 ≥ `digest_merge_min_count`（默认 2）→ 合并成一条合并转发（聊天记录）发出；
+- 条数更少 → 按原样逐条单独发（避免「两条消息也包一个记录」）；
+- 目标平台不支持合并转发（非 QQ 系 / satori）→ 一律逐条单独发，跨平台目标不会因为
+  Nodes 降级成 `[聊天记录]` 占位而丢内容。
+
+池子随时间窗滚动：本轮发完后同一目标的下一个周期从发送时刻重新计时；池子随
+`digest.json` 落盘，重启 / 重载不丢已攒下的消息，错过的周期在启动后立即补发。
+"""
+
+import asyncio
+import secrets
+import time
+
+from astrbot.api import logger
+from astrbot.core.message.components import Node, Nodes, Plain
+from astrbot.core.message.message_event_result import MessageEventResult
+
+from ..domain.constants import (
+    _DIGEST_MAX_NODES,
+    _DIGEST_MAX_POOL_ITEMS,
+    _FORWARD_NUMERIC_UIN_RE,
+    _NODES_TARGET_PLATFORMS,
+)
+from ..utils.jsonio import load_json, save_json
+from ..utils.media import _prepare_chain_for_media_urls, _prepare_chain_for_queue
+from .serialize import _deserialize_chain, _serialize_chain
+
+
+def _digest_pool_key(rule_key: str, target: str) -> str:
+    """汇总池标识：一条规则的一个目标会话一个池（不同目标各自成袋、各自发送）。"""
+    return f"{rule_key}=>{target}"
+
+
+def _digest_pools(self) -> dict:
+    """取汇总池容器（懒创建）：pool_key → {target, items, due_at, interval_minutes, …}。"""
+    pools = getattr(self, "_digest_pool_store", None)
+    if not isinstance(pools, dict):
+        pools = {}
+        self._digest_pool_store = pools
+    return pools
+
+
+def _digest_wake_event(self) -> asyncio.Event:
+    """取唤醒汇总 worker 的事件（懒创建，供未跑 __init__ 的测试实例使用）。"""
+    wake = getattr(self, "_digest_wake", None)
+    if wake is None:
+        wake = asyncio.Event()
+        self._digest_wake = wake
+    return wake
+
+
+def _digest_total_count(self) -> int:
+    """全部汇总池当前攒下的消息条数合计。"""
+    return sum(len(p.get("items") or ()) for p in _digest_pools(self).values())
+
+
+def _digest_node_uin(sender_id: str) -> str:
+    """合并转发节点里的发送者 QQ 号：非数字（平台 UID、昵称型 ID）一律用 0。
+
+    QQ 的合并转发节点要求 uin 是数字，填昵称类 ID 会被协议端拒绝；
+    填 0 时客户端只显示 nickname，消息本身照常送达。"""
+    raw = str(sender_id or "").strip()
+    return raw if _FORWARD_NUMERIC_UIN_RE.fullmatch(raw) else "0"
+
+
+def _digest_source_label(umo: str) -> str:
+    """把来源 UMO 压成一句人话（如「群 111」），供汇总头与状态行使用。"""
+    parts = str(umo or "").split(":")
+    if len(parts) < 3:
+        return str(umo or "?")
+    kind = "群" if parts[1] == "GroupMessage" else "私聊"
+    return f"{kind} {parts[2]}"
+
+
+def _digest_window_text(interval_minutes: int) -> str:
+    """周期的人话展示：小于 2 小时按分钟，否则按小时。"""
+    minutes = max(int(interval_minutes or 0), 1)
+    if minutes < 120:
+        return f"近 {minutes} 分钟"
+    return f"近 {minutes // 60} 小时"
+
+
+def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: str = "",
+                         part: tuple[int, int] | None = None) -> str:
+    """汇总头：周期 + 条数（+ 来源会话 / 规则名 / 分批序号）。
+
+    来源会话只在规则没隐藏来源头时列出——隐藏来源头是「不想让目标看到来源」，
+    汇总头里写来源等于绕过该开关。"""
+    window = _digest_window_text(interval_minutes)
+    head = f"📦 定时汇总 · {window} · {len(items)} 条消息"
+    if part and part[1] > 1:
+        head += f"（第 {part[0]}/{part[1]} 部分）"
+    lines = [head]
+    # 隐藏来源头的规则不在汇总头里列来源（否则等于绕过该开关）
+    if any(it.get("show_source", True) for it in items):
+        sources: list[str] = []
+        for it in items:
+            label = _digest_source_label(it.get("source_umo", ""))
+            if label not in sources:
+                sources.append(label)
+        if sources:
+            lines.append("来源：" + "、".join(sources))
+    if rule_label:
+        lines.append(f"规则：{rule_label}")
+    return "\n".join(lines)
+
+
+def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
+                    rule_key: str = "", rule_label: str = "", source_umo: str = "",
+                    sender_name: str = "", sender_id: str = "",
+                    interval_minutes: int = 60, has_media: bool = False,
+                    show_source: bool = True,
+                    use_proxy: bool = False, proxy_url: str | None = None) -> bool:
+    """把一条消息放进定时汇总池（不发送），到点由 worker 合并发出。
+
+    入池前检查两级上限：全局 `queue_max_size`（与发送队列共用同一个总上限，
+    用户只需管一个数）与单池硬上限 `_DIGEST_MAX_POOL_ITEMS`；任一达到即丢弃并记错误。
+    池子的第一轮发送时刻在首次入池时定下来（入池时刻 + 周期），之后每轮发完再顺延。"""
+    pools = _digest_pools(self)
+    total = _digest_total_count(self)
+    global_max = self._queue_global_max()
+    if global_max > 0 and total >= global_max:
+        logger.error(
+            f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总池已满（总上限 {global_max} 条），"
+            f"本条消息被丢弃 → {target}。请调大 queue_max_size 或缩短汇总间隔。"
+        )
+        return False
+    key = _digest_pool_key(rule_key, target)
+    pool = pools.get(key)
+    if not isinstance(pool, dict):
+        pool = {
+            "rule_key": rule_key,
+            "rule_label": rule_label,
+            "target": target,
+            "items": [],
+            # 单调时钟重启即失效，这里统一用 wall clock（epoch 秒），重启后仍能算到点
+            "due_at": 0.0,
+            "interval_minutes": max(int(interval_minutes or 0), 1),
+        }
+        pools[key] = pool
+    items = pool.setdefault("items", [])
+    if len(items) >= _DIGEST_MAX_POOL_ITEMS:
+        logger.error(
+            f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总池单池已达上限"
+            f"（{_DIGEST_MAX_POOL_ITEMS} 条），本条消息被丢弃 → {target}。请缩短汇总间隔。"
+        )
+        return False
+    now = time.time()
+    minutes = max(int(interval_minutes or 0), 1)
+    pool["interval_minutes"] = minutes
+    if not pool.get("due_at"):
+        pool["due_at"] = now + minutes * 60
+    items.append({
+        "uid": secrets.token_hex(8),
+        "ts": now,
+        "source_umo": source_umo,
+        "sender_name": sender_name,
+        "sender_id": sender_id,
+        "header_text": header_text,
+        # 该条是否允许在汇总头里展示来源会话（规则开了「隐藏来源头」时为 False）
+        "show_source": bool(show_source),
+        "chain": chain,
+        "has_media": bool(has_media),
+        "use_proxy": bool(use_proxy),
+        "proxy_url": proxy_url,
+    })
+    _digest_save(self)
+    _digest_wake_event(self).set()
+    return True
+
+
+def _digest_save(self) -> None:
+    """把汇总池写盘（digest.json）：链组件序列化，重启后仍能还原内容。"""
+    path = getattr(self, "digest_file", None)
+    if path is None:
+        return
+    pools = _digest_pools(self)
+    data: dict = {"pools": {}}
+    for key, pool in pools.items():
+        if not isinstance(pool, dict):
+            continue
+        items = []
+        for it in pool.get("items") or ():
+            if not isinstance(it, dict):
+                continue
+            record = {k: v for k, v in it.items() if k != "chain"}
+            record["chain"] = _serialize_chain(it.get("chain") or [])
+            items.append(record)
+        data["pools"][key] = {
+            "rule_key": pool.get("rule_key", ""),
+            "rule_label": pool.get("rule_label", ""),
+            "target": pool.get("target", ""),
+            "due_at": float(pool.get("due_at") or 0.0),
+            "interval_minutes": max(int(pool.get("interval_minutes") or 0), 1),
+            "items": items,
+        }
+    try:
+        save_json(path, data)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总池持久化失败（不影响本次入池）：{e}")
+
+
+def _digest_load(self) -> dict:
+    """读磁盘上的汇总池（digest.json），不可用时返回空结构。"""
+    path = getattr(self, "digest_file", None)
+    if path is None:
+        return {}
+    try:
+        if not path.exists():
+            return {}
+        data = load_json(path)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取定时汇总池失败：{e}")
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("pools"), dict):
+        return data["pools"]
+    return {}
+
+
+def _digest_restore(self) -> None:
+    """重启 / 重载后把磁盘上的汇总池恢复进内存。
+
+    已过期的池子保留原 due_at（早于现在），worker 启动后第一个轮询就会把它发出去，
+    相当于「补发停机期间攒下的消息」，不会把一小时的积压永久压住。"""
+    stored = _digest_load(self)
+    if not stored:
+        return
+    pools = _digest_pools(self)
+    restored = 0
+    dropped = 0
+    for key, raw in stored.items():
+        if not isinstance(raw, dict):
+            continue
+        items = []
+        for it in raw.get("items") or ():
+            if not isinstance(it, dict):
+                continue
+            chain = _deserialize_chain(it.get("chain") or [])
+            if not chain:
+                dropped += 1
+                continue
+            record = dict(it)
+            record["chain"] = chain
+            items.append(record)
+        if not items:
+            continue
+        target = str(raw.get("target") or "")
+        pools[key] = {
+            "rule_key": raw.get("rule_key", ""),
+            "rule_label": raw.get("rule_label", ""),
+            "target": target,
+            "due_at": float(raw.get("due_at") or 0.0),
+            "interval_minutes": max(int(raw.get("interval_minutes") or 0), 1),
+            "items": items,
+        }
+        restored += len(items)
+    if dropped:
+        logger.warning(
+            f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总池有 {dropped} 条消息无法还原"
+            f"（内容为空或已损坏），已丢弃"
+        )
+    if restored:
+        logger.info(
+            f"✅ [astrbot_plugin_msg_forward_cc] 已从磁盘恢复 {restored} 条待汇总消息"
+            f"（{len(pools)} 个汇总池）"
+        )
+
+
+def _digest_clear(self) -> int:
+    """清空全部汇总池（丢弃攒下的消息），返回丢弃条数。"""
+    pools = _digest_pools(self)
+    n = _digest_total_count(self)
+    pools.clear()
+    _digest_save(self)
+    _digest_wake_event(self).set()
+    return n
+
+
+def _digest_pool_lines(self) -> list:
+    """生成「各汇总池」状态行：规则 / 目标 / 条数 / 距下一轮还有多久。"""
+    pools = _digest_pools(self)
+    if not pools:
+        return ["  （暂无汇总池，规则设置汇总间隔后自动创建）"]
+    lines = []
+    now = time.time()
+    for pool in pools.values():
+        if not isinstance(pool, dict):
+            continue
+        count = len(pool.get("items") or ())
+        minutes = max(int(pool.get("interval_minutes") or 0), 1)
+        due = float(pool.get("due_at") or 0.0)
+        wait = max(due - now, 0.0)
+        if wait <= 0:
+            wait_txt = "即将发送"
+        elif wait < 60:
+            wait_txt = f"{int(wait)} 秒后"
+        else:
+            wait_txt = f"{int(wait // 60)} 分钟后"
+        label = pool.get("rule_label") or pool.get("rule_key") or "?"
+        target = pool.get("target") or "?"
+        lines.append(f"  {label} → {target} | 攒 {count} 条 | 每 {minutes} 分钟一轮 | {wait_txt}")
+    return lines
+
+
+async def _digest_worker(self) -> None:
+    """后台汇总 worker：到点把池子发出去。
+
+    每轮扫一遍全部池子，把到点的交给 `_digest_flush` 异步执行（一个池子慢不拖住其他池子）；
+    一个池子同一时刻只允许一个 flush 在跑，避免同一批消息被并发发两遍。"""
+    while True:
+        try:
+            now = time.time()
+            dispatched = False
+            next_due: float | None = None
+            inflight = getattr(self, "_digest_inflight", None)
+            if not isinstance(inflight, set):
+                inflight = set()
+                self._digest_inflight = inflight
+            for key in list(_digest_pools(self).keys()):
+                pool = _digest_pools(self).get(key)
+                if not isinstance(pool, dict):
+                    continue
+                if not pool.get("items"):
+                    _digest_pools(self).pop(key, None)
+                    continue
+                if key in inflight:
+                    continue
+                due = float(pool.get("due_at") or 0.0)
+                if due > now:
+                    next_due = due if next_due is None else min(next_due, due)
+                    continue
+                inflight.add(key)
+                task = asyncio.create_task(_digest_flush_guarded(self, key))
+                task.add_done_callback(lambda t, k=key: inflight.discard(k))
+                dispatched = True
+            if dispatched:
+                await asyncio.sleep(0)
+                continue
+            wake = _digest_wake_event(self)
+            wake.clear()
+            if next_due is None:
+                await wake.wait()
+            else:
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=max(0.0, next_due - time.time()))
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总 worker 异常，已恢复继续运行: {e!r}")
+            await asyncio.sleep(1)
+
+
+async def _digest_flush_guarded(self, key: str) -> bool:
+    """flush 的兜底包装：任何异常都只记日志，不让 worker 或事件循环崩掉。"""
+    try:
+        return await _digest_flush(self, key)
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总发送异常: {e}")
+        return False
+
+
+async def _digest_flush(self, key: str) -> bool:
+    """到点发送一个汇总池：够门槛就合并成一条聊天记录，不够就逐条单独发。
+
+    返回是否把本轮攒下的消息全部发出去（失败的消息留在池里，下一轮重试）。"""
+    pools = _digest_pools(self)
+    pool = pools.get(key)
+    if not isinstance(pool, dict):
+        return True
+    items = [it for it in (pool.get("items") or ()) if isinstance(it, dict) and it.get("chain")]
+    if not items:
+        pools.pop(key, None)
+        _digest_save(self)
+        return True
+    items.sort(key=lambda it: it.get("ts") or 0.0)
+    target = str(pool.get("target") or "")
+    minutes = max(int(pool.get("interval_minutes") or 0), 1)
+    min_count = self._digest_merge_min_count()
+    merge_supported = self._target_platform_type(target) in _NODES_TARGET_PLATFORMS
+    sent: set[str] = set()
+    if len(items) >= min_count and merge_supported:
+        sent = await _digest_send_merged(
+            self, pool, items, minutes,
+            rule_label=pool.get("rule_label", ""),
+        )
+        if len(sent) < len(items):
+            # 合并发送中途失败：没发出去的退回逐条单独发，至少不让消息卡在池里等下一小时
+            rest = [it for it in items if it.get("uid") not in sent]
+            if rest:
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总合并发送未完成，"
+                    f"剩余 {len(rest)} 条改为逐条单独发送 → {target}"
+                )
+                sent |= await _digest_send_individually(self, pool, rest)
+    else:
+        if not merge_supported and len(items) >= min_count:
+            logger.info(
+                f"ℹ️ [astrbot_plugin_msg_forward_cc] 目标平台不支持合并转发，"
+                f"{len(items)} 条按时逐条单独发送 → {target}"
+            )
+        sent = await _digest_send_individually(self, pool, items)
+    ok = len(sent) >= len(items)
+    remaining = [it for it in (pool.get("items") or ())
+                 if isinstance(it, dict) and it.get("uid") not in sent]
+    pool["items"] = remaining
+    pool["due_at"] = time.time() + minutes * 60
+    if not remaining:
+        pools.pop(key, None)
+    if not ok:
+        logger.error(
+            f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总有 {len(items) - len(sent)} 条消息发送失败，"
+            f"已保留到下一轮重试 → {target}"
+        )
+    _digest_save(self)
+    return ok
+
+
+async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: int,
+                              rule_label: str = "") -> set[str]:
+    """把一批消息合并成合并转发（聊天记录）发出去，返回成功发出的消息 uid 集合。
+
+    节点数超过 `_DIGEST_MAX_NODES` 时拆成多条记录依次发（协议端对单条记录条数有限制），
+    拆出来的每一批都带同样的汇总头与「第 i/n 部分」。"""
+    target = str(pool.get("target") or "")
+    sent: set[str] = set()
+    chunks = [items[i:i + _DIGEST_MAX_NODES] for i in range(0, len(items), _DIGEST_MAX_NODES)]
+    total = len(chunks)
+    for index, chunk in enumerate(chunks, start=1):
+        nodes = []
+        for it in chunk:
+            chain = it.get("chain") or []
+            if not chain:
+                continue
+            nodes.append(Node(
+                content=chain,
+                name=str(it.get("sender_name") or ""),
+                uin=_digest_node_uin(str(it.get("sender_id") or "")),
+            ))
+        if not nodes:
+            sent.update(it.get("uid") for it in chunk)
+            continue
+        summary = _digest_summary_text(
+            self, chunk, interval_minutes, rule_label=rule_label,
+            part=(index, total) if total > 1 else None,
+        )
+        chain = [Plain(text=summary), Nodes(nodes=nodes)]
+        ok = await _digest_send_chain(
+            self, target, chain,
+            note=f"定时汇总（{len(chunk)} 条合并记录）",
+        )
+        if not ok:
+            break
+        sent.update(it.get("uid") for it in chunk)
+    return sent
+
+
+async def _digest_send_individually(self, pool: dict, items: list) -> set[str]:
+    """把一批消息按原样逐条单独发出去（各自带自己的来源信息头），返回成功集合。"""
+    target = str(pool.get("target") or "")
+    sent: set[str] = set()
+    for it in items:
+        chain = list(it.get("chain") or [])
+        header = str(it.get("header_text") or "")
+        if header:
+            chain = [Plain(text=header)] + chain
+        if not chain:
+            sent.add(it.get("uid"))
+            continue
+        ok = await _digest_send_chain(self, target, chain, note="定时汇总（逐条）")
+        if ok:
+            sent.add(it.get("uid"))
+        # 逐条发送之间让出事件循环，避免一次性灌满协议端
+        await asyncio.sleep(0)
+    return sent
+
+
+async def _digest_send_chain(self, target: str, chain: list, *, note: str = "") -> bool:
+    """发送一条消息链：先注册文件服务 URL 直接发，失败后重新本地化媒体再重试一次。
+
+    与队列发送相比少了「远程 URL 兜底」那层：池子里的媒体在入池时已按策略本地化，
+    真发不出去（协议端拒绝 / 会话失效）时重试一次即可，留到下一轮也不会更好。"""
+    if not chain:
+        return True
+    try:
+        outgoing = await _prepare_chain_for_media_urls(chain)
+        await self.context.send_message(target, MessageEventResult(chain=outgoing))
+        return True
+    except ValueError as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，{note}发送失败: {e}")
+        return False
+    except Exception as e:
+        logger.warning(
+            f"⚠️ [astrbot_plugin_msg_forward_cc] {note}首次发送失败（{e}），重新本地化媒体后重试"
+        )
+    try:
+        localized = await _prepare_chain_for_queue(chain)
+        localized = await _prepare_chain_for_media_urls(localized)
+        await self.context.send_message(target, MessageEventResult(chain=localized))
+        return True
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] {note}发送失败: {e}")
+        return False
+
+
+async def _digest_flush_all(self) -> tuple[int, int]:
+    """立刻发送全部汇总池（/mf digest flush），返回 (已发送的池数, 因正在发送而跳过的池数)。
+
+    与后台 worker 共用同一个「在途」集合：某个池子正在发时命令侧跳过它，
+    避免同一批消息被 worker 与命令各发一遍。"""
+    inflight = getattr(self, "_digest_inflight", None)
+    if not isinstance(inflight, set):
+        inflight = set()
+        self._digest_inflight = inflight
+    keys = list(_digest_pools(self).keys())
+    done = 0
+    skipped = 0
+    for key in keys:
+        if key in inflight:
+            skipped += 1
+            continue
+        inflight.add(key)
+        try:
+            await _digest_flush(self, key)
+            done += 1
+        finally:
+            inflight.discard(key)
+    return done, skipped

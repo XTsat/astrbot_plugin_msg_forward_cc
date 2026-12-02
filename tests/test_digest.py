@@ -1,0 +1,315 @@
+"""定时队列池（定时汇总）：周期内攒着不发，到点合并成一条聊天记录发出。
+
+覆盖的范围：
+- 配置解析（周期继承 / 关闭 / 总开关 / 夹取范围、合并门槛）
+- 入池（分池、到点时刻、两级上限、持久化）
+- 到点发送（够门槛合并成 Nodes、不够门槛逐条发、跨平台目标逐条发）
+- 发送失败保留到下一轮（不丢消息）
+- 重启恢复（序列化往返 + 过期立即补发）
+- 与队列 / 冷却的优先级、forward_message 接线
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+import astrbot_plugin_msg_forward_cc.core.digest as digest_mod
+from conftest import FakeCtx, FakeEvent, make_plugin, make_rule
+from astrbot.core.message.components import Nodes, Plain
+
+SOURCE = "qq-main:GroupMessage:111"
+TARGET = "qq-main:GroupMessage:222"
+
+
+def _chain_of(result) -> list:
+    """取发送链：队列 / 汇总路径发的是 MessageEventResult，即时路径发的是裸链。"""
+    return getattr(result, "chain", result) or []
+
+
+def _chain_texts(result) -> list[str]:
+    """把一次发送的链压成「每段文字」列表（便于断言汇总头 / 来源头）。"""
+    return [comp.text for comp in _chain_of(result) if isinstance(comp, Plain)]
+
+
+def _nodes_of(result) -> list:
+    for comp in _chain_of(result):
+        if isinstance(comp, Nodes):
+            return comp.nodes
+    return []
+
+
+def _pool(p, rule_key: str = "rk", target: str = TARGET) -> dict:
+    return p._digest_pool_store.get(f"{rule_key}=>{target}", {})
+
+
+class TestConfig:
+    def test_rule_interval_inherits_global(self):
+        p = make_plugin({"queue": {"default_digest_interval_minutes": 60}})
+        assert p._digest_interval_for(make_rule()) == 60
+
+    def test_rule_interval_explicit_zero_disables(self):
+        p = make_plugin({"queue": {"default_digest_interval_minutes": 60}})
+        assert p._digest_interval_for(make_rule(digest_interval_minutes=0)) == 0
+
+    def test_rule_interval_overrides_global(self):
+        p = make_plugin({"queue": {"default_digest_interval_minutes": 60}})
+        assert p._digest_interval_for(make_rule(digest_interval_minutes=30)) == 30
+
+    def test_master_switch_off(self):
+        p = make_plugin({"queue": {"digest_enabled": False, "default_digest_interval_minutes": 60}})
+        assert p._digest_interval_for(make_rule()) == 0
+
+    def test_interval_clamped(self):
+        p = make_plugin({})
+        # 超大周期夹到 24 小时，避免手填 1 亿分钟
+        assert p._digest_interval_for(make_rule(digest_interval_minutes=10 ** 9)) == 1440
+        assert p._digest_interval_for(make_rule(digest_interval_minutes=1)) == 1
+
+    def test_merge_min_count(self):
+        assert make_plugin({})._digest_merge_min_count() == 2
+        assert make_plugin({"queue": {"digest_merge_min_count": 5}})._digest_merge_min_count() == 5
+        # 0 / 负数一律视为 1（总是合并）
+        assert make_plugin({"queue": {"digest_merge_min_count": 0}})._digest_merge_min_count() == 1
+
+
+class TestEnqueue:
+    def test_first_enqueue_sets_due_at_one_interval_later(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        before = time.time()
+        ok = p._digest_enqueue(
+            TARGET, [Plain(text="hi")], "", rule_key="rk", rule_label="#1",
+            source_umo=SOURCE, sender_name="tester", sender_id="10000",
+            interval_minutes=60,
+        )
+        assert ok is True
+        pool = _pool(p)
+        assert len(pool["items"]) == 1
+        assert before + 3600 <= pool["due_at"] <= time.time() + 3600 + 1
+
+    def test_second_enqueue_does_not_push_due_at(self):
+        p = make_plugin({})
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk", interval_minutes=60)
+        due = _pool(p)["due_at"]
+        p._digest_enqueue(TARGET, [Plain(text="b")], "", rule_key="rk", interval_minutes=60)
+        assert _pool(p)["due_at"] == due
+        assert len(_pool(p)["items"]) == 2
+
+    def test_pools_are_split_by_target(self):
+        p = make_plugin({})
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk", interval_minutes=60)
+        p._digest_enqueue("qq-main:GroupMessage:333", [Plain(text="b")], "",
+                          rule_key="rk", interval_minutes=60)
+        assert len(p._digest_pool_store) == 2
+        assert p._digest_total_count() == 2
+
+    def test_global_cap_drops_message(self):
+        p = make_plugin({"queue": {"queue_max_size": 1}})
+        assert p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk", interval_minutes=60)
+        assert not p._digest_enqueue(TARGET, [Plain(text="b")], "", rule_key="rk", interval_minutes=60)
+        assert p._digest_total_count() == 1
+
+    def test_pool_hard_cap(self, monkeypatch):
+        monkeypatch.setattr(digest_mod, "_DIGEST_MAX_POOL_ITEMS", 2)
+        p = make_plugin({})
+        for text in ("a", "b"):
+            assert p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk", interval_minutes=60)
+        assert not p._digest_enqueue(TARGET, [Plain(text="c")], "", rule_key="rk", interval_minutes=60)
+
+    def test_persisted_to_file(self, tmp_path):
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        p._digest_enqueue(TARGET, [Plain(text="a")], "头", rule_key="rk",
+                          rule_label="#1", source_umo=SOURCE, interval_minutes=60)
+        assert p.digest_file.exists()
+        restored = make_plugin({})
+        restored.digest_file = p.digest_file
+        restored._digest_restore()
+        assert restored._digest_total_count() == 1
+        item = next(iter(restored._digest_pool_store.values()))["items"][0]
+        assert item["chain"][0].text == "a"
+        assert item["header_text"] == "头"
+
+
+class TestFlush:
+    async def test_merge_when_reaching_threshold(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx()
+        for text, name, uid in (("第一条", "阿甲", "10001"), ("第二条", "阿乙", "not-numeric")):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk", rule_label="#1",
+                              source_umo=SOURCE, sender_name=name, sender_id=uid,
+                              interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 1
+        target, result = p.context.sent[0]
+        assert target == TARGET
+        summary = "\n".join(_chain_texts(result))
+        assert "定时汇总" in summary and "2 条消息" in summary
+        assert "来源：群 111" in summary
+        nodes = _nodes_of(result)
+        assert [n.name for n in nodes] == ["阿甲", "阿乙"]
+        assert nodes[0].content[0].text == "第一条"
+        assert [n.uin for n in nodes] == ["10001", "0"], "非数字 ID 必须填 0，否则协议端拒收"
+        assert p._digest_total_count() == 0
+
+    async def test_below_threshold_sends_individually(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 3}})
+        p.context = FakeCtx()
+        p._digest_enqueue(TARGET, [Plain(text="唯一一条")], "来源头\n\n", rule_key="rk",
+                          source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 1
+        _, result = p.context.sent[0]
+        assert _chain_texts(result) == ["来源头\n\n", "唯一一条"]
+        assert _nodes_of(result) == [], "不够门槛时不能打成一个聊天记录"
+
+    async def test_cross_platform_target_sends_individually(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx()
+        target = "tg-main:GroupMessage:444"
+        for text in ("a", "b"):
+            p._digest_enqueue(target, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        assert len(p.context.sent) == 2, "目标平台不支持合并转发时逐条发"
+        for _, result in p.context.sent:
+            assert _nodes_of(result) == []
+
+    async def test_failure_keeps_items_for_next_round(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx(fail_first=10)
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is False
+        assert p._digest_total_count() == 2, "发送失败的消息必须留在池里，不能静默丢掉"
+        assert p._digest_pool_store[key]["due_at"] > time.time()
+
+    async def test_partial_merge_failure_falls_back_to_single_sends(self, monkeypatch):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+
+        async def fail_merged(*_args, **_kwargs) -> set:
+            return set()
+
+        monkeypatch.setattr(digest_mod, "_digest_send_merged", fail_merged)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        assert len(p.context.sent) == 2, "合并失败后应退回逐条单独发"
+        assert p._digest_total_count() == 0
+
+    async def test_summary_hides_sources_when_header_hidden(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            # hide_header 的规则入池时 show_source=False → 汇总头不列来源
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60, show_source=False)
+        key = next(iter(p._digest_pool_store))
+        await p._digest_flush(key)
+        summary = "\n".join(_chain_texts(p.context.sent[0][1]))
+        assert "来源" not in summary
+
+    async def test_many_items_split_into_multiple_records(self, monkeypatch):
+        monkeypatch.setattr(digest_mod, "_DIGEST_MAX_NODES", 2)
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx()
+        for text in ("a", "b", "c"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        assert len(p.context.sent) == 2, "3 条超过单条记录上限 2 → 拆成 2 条记录"
+        for _, result in p.context.sent:
+            assert len(_nodes_of(result)) <= 2
+
+
+class TestWorkerAndLifecycle:
+    async def test_worker_flushes_due_pool(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        # 手动把到点时刻拨到过去，模拟周期已到
+        for pool in p._digest_pool_store.values():
+            pool["due_at"] = time.time() - 1
+
+        task = asyncio.create_task(p._digest_worker())
+        try:
+            for _ in range(2000):
+                if p.context.sent:
+                    break
+                await asyncio.sleep(0.001)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert len(p.context.sent) == 1
+
+    async def test_flush_all_skips_pool_already_sending(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx()
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
+                          source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        p._digest_inflight.add(key)
+        done, skipped = await digest_mod._digest_flush_all(p)
+        assert (done, skipped) == (0, 1)
+        assert p._digest_total_count() == 1
+
+    async def test_clear_discards_pool(self):
+        p = make_plugin({})
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk", interval_minutes=60)
+        assert p._digest_clear() == 1
+        assert p._digest_total_count() == 0
+
+    def test_pool_lines_show_rule_and_count(self):
+        p = make_plugin({})
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk", rule_label="#1",
+                          source_umo=SOURCE, interval_minutes=60)
+        line = p._digest_pool_lines()[0]
+        assert "#1" in line and TARGET in line and "攒 1 条" in line
+
+
+class TestForwardMessageWiring:
+    async def test_message_goes_into_pool_not_sent(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_interval_minutes=60)],
+            "queue": {"digest_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="攒着")]))
+        assert p.context.sent == [], "定时汇总模式下消息不应立即发出"
+        assert p._digest_total_count() == 1
+        item = next(iter(p._digest_pool_store.values()))["items"][0]
+        assert item["sender_name"] == "tester"
+        assert item["source_umo"] == SOURCE
+
+    async def test_digest_takes_precedence_over_queue_interval(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_interval_minutes=60, queue_interval_seconds=5)],
+            "queue": {"queue_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="攒着")]))
+        assert p._digest_total_count() == 1
+        assert p._queue_total_size() == 0, "定时汇总优先，队列不应再收这条消息"
+
+    async def test_master_switch_off_sends_immediately(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_interval_minutes=60)],
+            "queue": {"digest_enabled": False},
+        })
+        await p.forward_message(FakeEvent([Plain(text="立即")]))
+        assert len(p.context.sent) == 1
+        assert p._digest_total_count() == 0

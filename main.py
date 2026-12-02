@@ -16,6 +16,7 @@ from .core.filters import _sender_filter_for, _sender_filter_mode, _unwrap_sende
 from .utils.jsonio import gen_code
 from .utils import media as media_mod
 from .core import config as _config
+from .core import digest as _digest
 from .core import event_flow as _event_flow
 from .core import filters as _filters
 from .core import forward_flow as _forward_flow
@@ -31,6 +32,8 @@ class MsgForward(star.Star):
         self.data_dir = star.StarTools.get_data_dir("msg_forward_cc")
         self.pending_file = self.data_dir / "pending.json"
         self.queue_file = self.data_dir / "queue.json"
+        # 定时汇总池：攒着的消息与各池的下次发送时刻（重启/重载后恢复）
+        self.digest_file = self.data_dir / "digest.json"
 
         # 队列媒体缓存目录：AstrBot data 目录下持久化子目录（重启/重载不丢文件）
         media_mod._MEDIA_CACHE_DIR = self.data_dir / "media"
@@ -61,6 +64,16 @@ class MsgForward(star.Star):
         self._queue_tasks: dict[str, set[asyncio.Task]] = {}
         self._queue_worker_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
+        # 定时汇总池：pool_key（规则 + 目标会话）→ 攒着的消息与下次发送时刻。
+        # 到点后由后台 worker 合并成一条聊天记录发出（条数不够门槛则逐条单独发）。
+        self._digest_pool_store: dict = {}
+        # 唤醒汇总 worker 的事件：新消息入池 / 手动 flush / 清空时 set
+        self._digest_wake: asyncio.Event = asyncio.Event()
+        # 正在发送的汇总池（避免同一个池被并发发两遍）
+        self._digest_inflight: set = set()
+        self._digest_worker_task: asyncio.Task | None = None
+        # 汇总与队列/冷却同时设置时的告警去重（按 rule_key 只告警一次）
+        self._digest_warned: set = set()
         # 队列暂停标志：pause 后 worker 停止消费（积压消息暂不发送），resume 恢复
         self._queue_paused: bool = False
         # 同一来源会话的转发顺序锁（见 forward_message）：AstrBot 为每条事件单独起
@@ -148,6 +161,9 @@ class MsgForward(star.Star):
         # 恢复上次未发送完的持久化队列（重启/重载不丢消息）
         self._restore_persisted_queue()
         self._queue_worker_task = asyncio.create_task(self._queue_worker())
+        # 恢复上次未发送的定时汇总池，并启动汇总 worker（过期的池子会立刻补发）
+        self._digest_restore()
+        self._digest_worker_task = asyncio.create_task(self._digest_worker())
         # 启动时清理所有队列媒体缓存
         self._cleanup_old_media()
         # 启动定期清理任务
@@ -198,6 +214,15 @@ class MsgForward(star.Star):
             "│   ├── content <编号> <类型...>: 设置某条规则转发的内容类型（多选）\n"
             "│   └── content <编号> inherit: 重置为继承全局默认\n"
 
+            "├── ⏱ 定时汇总\n"
+            "│   ├── digest status: 查看定时汇总状态与配置\n"
+            "│   ├── digest on / digest off: 启用/停用定时汇总总开关\n"
+            "│   ├── digest interval <分钟>: 设置全局默认汇总周期（0=关闭）\n"
+            "│   ├── digest set <编号> <分钟>: 设置某条规则汇总周期（0=关闭该规则）\n"
+            "│   ├── digest set <编号> inherit: 重置为继承全局默认\n"
+            "│   ├── digest min <条数>: 少于该条数就不合并，逐条单独发（1=总是合并）\n"
+            "│   ├── digest flush: 立即把攒下的消息发出去（不等周期到点）\n"
+            "│   └── digest clear: 丢弃攒下还没发的消息\n"
             "├── ⏳ 发送队列\n"
             "│   ├── queue status: 查看发送队列状态与配置\n"
             "│   ├── queue on / queue off: 启用/停用发送队列总开关\n"
@@ -213,6 +238,10 @@ class MsgForward(star.Star):
             "│   └── queue pause / queue resume: 暂停/恢复队列消费\n"
             "└── help: 显示此帮助\n\n"
             "冷却：转发一次后在该时间内不会再次转发，避免刷屏。\n"
+            "定时汇总：规则设置 digest_interval_minutes > 0 时，周期内到达的消息先攒着不发，\n"
+            "到点把攒下的合并成一条聊天记录（合并转发）发出；攒下的条数少于「合并门槛」\n"
+            "（digest min）时改为逐条单独发；目标平台不支持合并转发时同样逐条发。\n"
+            "汇总优先于队列间隔与冷却（汇总本身就在按时限流）。\n"
             "队列：规则设置 queue_interval_seconds > 0 时进入队列，\n"
             "每隔该秒数转发一条；queue_max_size 控制该规则队列长度，\n"
             "达上限后新消息丢弃（总上限同理）。\n"
@@ -1102,6 +1131,160 @@ class MsgForward(star.Star):
         self._queue_wake.set()
         yield event.plain_result(f"▶️ 发送队列已恢复（继续发送积压的 {self._queue_total_size()} 条消息）")
 
+    @mf.group("digest")
+    def digest(self):
+        """digest 命令组：定时队列池（定时汇总）配置"""
+        pass
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("status")
+    async def cmd_digest_status(self, event: AstrMessageEvent):
+        """查看定时汇总（定时队列池）状态与配置"""
+        enabled = bool(self._conf_get("digest_enabled", True))
+        default_minutes = int(self._conf_get("default_digest_interval_minutes", 0) or 0)
+        total = self._digest_total_count()
+        lines = [
+            "📋 定时队列池（定时汇总）状态：",
+            f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
+            f"  默认周期：{'⏱' + str(default_minutes) + ' 分钟' if default_minutes > 0 else '关闭'}",
+            f"  合并门槛：{self._digest_merge_min_label()}",
+            f"  待发消息：{total} 条",
+        ]
+        if not enabled:
+            lines.append("  ⛔ 总开关已停用，所有规则按普通流程转发（/mf digest on 恢复）")
+        lines.append("\n📋 各汇总池（规则 / 目标 / 攒下的条数 / 下一轮）：")
+        lines.extend(self._digest_pool_lines())
+        lines.append(
+            "\n说明：周期内到达的消息先攒着不发送，到点把攒下的合并成一条聊天记录发出；"
+            "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发。"
+        )
+        lines.append(
+            "用法：/mf digest interval <分钟> 设全局默认；"
+            "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）"
+        )
+        yield event.plain_result("\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("on")
+    async def cmd_digest_on(self, event: AstrMessageEvent):
+        """启用定时汇总总开关"""
+        self._conf_set("digest_enabled", True)
+        self.config.save_config()
+        yield event.plain_result("✅ 定时汇总已启用（设置了汇总周期的规则开始攒消息）")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("off")
+    async def cmd_digest_off(self, event: AstrMessageEvent):
+        """停用定时汇总总开关（已攒下的消息仍会按周期发出）"""
+        self._conf_set("digest_enabled", False)
+        self.config.save_config()
+        yield event.plain_result(
+            f"✅ 定时汇总已停用（新消息立即转发；已攒下的 {self._digest_total_count()} 条仍会按周期发出，"
+            f"想直接丢掉用 /mf digest clear）"
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("interval")
+    async def cmd_digest_interval(self, event: AstrMessageEvent, minutes: str):
+        """设置全局默认汇总周期（分钟），0=关闭"""
+        try:
+            val = int(minutes)
+            if val < 0:
+                raise ValueError
+        except ValueError:
+            yield event.plain_result("❌ 周期必须是非负整数（分钟），如 /mf digest interval 60")
+            return
+        self._conf_set("default_digest_interval_minutes", val)
+        self.config.save_config()
+        desc = f"⏱{val} 分钟" if val > 0 else "关闭"
+        yield event.plain_result(f"✅ 全局默认汇总周期已设为 {desc}")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("min")
+    async def cmd_digest_min(self, event: AstrMessageEvent, count: str = ""):
+        """设置合并门槛：攒够多少条才合并成一条记录（少于此数逐条单独发）"""
+        args = (count or "").strip()
+        if not args:
+            yield event.plain_result(
+                f"📋 当前合并门槛：{self._digest_merge_min_label()}\n"
+                f"用法：/mf digest min <条数>（1=总是合并；0 与 1 等价）"
+            )
+            return
+        try:
+            val = int(args)
+            if val < 0:
+                raise ValueError
+        except ValueError:
+            yield event.plain_result("❌ 合并门槛必须是非负整数（条），如 /mf digest min 3")
+            return
+        self._conf_set("digest_merge_min_count", val)
+        self.config.save_config()
+        yield event.plain_result(f"✅ 合并门槛已设为：{self._digest_merge_min_label()}")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("set")
+    async def cmd_digest_set(self, event: AstrMessageEvent, rid: str, minutes: str = ""):
+        """设置某条规则的汇总周期（分钟），0=关闭该规则汇总，inherit=重置为继承全局"""
+        rules, idx, rule = self._get_rule(rid)
+        if rule is None:
+            yield event.plain_result(f"❌ 规则 #{rid} 不存在")
+            return
+        arg = (minutes or "").strip().lower()
+        if not arg:
+            cur = self._digest_interval_for(rule)
+            yield event.plain_result(
+                f"📋 规则 #{rid}（{self._rule_name(rule)}）汇总周期："
+                f"{'⏱' + str(cur) + ' 分钟' if cur > 0 else '关闭'}\n"
+                f"用法：/mf digest set {rid} <分钟|inherit>"
+            )
+            return
+        if arg == "inherit":
+            rules[idx].pop("digest_interval_minutes", None)
+            self.config["rules"] = rules
+            self.config.save_config()
+            yield event.plain_result(
+                f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）汇总周期已重置为继承全局默认"
+            )
+            return
+        try:
+            val = int(arg)
+            if val < 0:
+                raise ValueError
+        except ValueError:
+            yield event.plain_result(
+                f"❌ 用法：/mf digest set <编号> <分钟|inherit>，如 /mf digest set {rid} 60"
+            )
+            return
+        rules[idx]["digest_interval_minutes"] = val
+        self.config["rules"] = rules
+        self.config.save_config()
+        desc = f"⏱{val} 分钟" if val > 0 else "关闭（该规则恢复普通转发）"
+        yield event.plain_result(f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）汇总周期已设为 {desc}")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("flush")
+    async def cmd_digest_flush(self, event: AstrMessageEvent):
+        """立即把各汇总池攒下的消息发出去（不等周期到点）"""
+        total = self._digest_total_count()
+        if total <= 0:
+            yield event.plain_result("📭 当前没有攒下的消息，无需发送")
+            return
+        done, skipped = await _digest._digest_flush_all(self)
+        rest = self._digest_total_count()
+        lines = [f"📤 已立即发送 {done} 个汇总池（共 {total} 条消息入队发送）"]
+        if skipped:
+            lines.append(f"  ⏳ {skipped} 个池子正在发送中，已跳过（稍后自动完成）")
+        if rest:
+            lines.append(f"  ⚠️ 仍有 {rest} 条未发出（发送失败，保留到下一轮重试）")
+        yield event.plain_result("\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("clear")
+    async def cmd_digest_clear(self, event: AstrMessageEvent):
+        """清空汇总池：丢弃所有攒下但还没发的消息"""
+        n = self._digest_clear()
+        yield event.plain_result(f"🗑️ 已清空定时汇总池（丢弃 {n} 条待发消息）")
+
     def _clear_media_cache(self) -> int | None:
         return _queue._clear_media_cache(self)
 
@@ -1266,6 +1449,9 @@ class MsgForward(star.Star):
         "queue_localize_media": ("queue", "queue_localize_media"),
         "queue_pacing_mode": ("queue", "queue_pacing_mode"),
         "queue_media_retention_hours": ("queue", "queue_media_retention_hours"),
+        "digest_enabled": ("queue", "digest_enabled"),
+        "default_digest_interval_minutes": ("queue", "default_digest_interval_minutes"),
+        "digest_merge_min_count": ("queue", "digest_merge_min_count"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
         "at_nickname_lookup_cache_ttl": ("enhance", "at_nickname_lookup_cache_ttl"),
@@ -1378,6 +1564,38 @@ class MsgForward(star.Star):
     async def _send_queued_item(self, item: dict):
         return await _queue._send_queued_item(self, item)
 
+    # ----- 定时队列池（定时汇总）：攒一批消息按周期合并成一条聊天记录发出 -----
+
+    def _digest_interval_for(self, rule: dict) -> int:
+        return _config._digest_interval_for(self, rule)
+
+    def _digest_merge_min_count(self) -> int:
+        return _config._digest_merge_min_count(self)
+
+    def _digest_merge_min_label(self) -> str:
+        return _config._digest_merge_min_label(self)
+
+    def _digest_enqueue(self, target: str, chain: list, header_text: str, **kwargs) -> bool:
+        return _digest._digest_enqueue(self, target, chain, header_text, **kwargs)
+
+    def _digest_restore(self) -> None:
+        return _digest._digest_restore(self)
+
+    async def _digest_worker(self):
+        return await _digest._digest_worker(self)
+
+    async def _digest_flush(self, key: str) -> bool:
+        return await _digest._digest_flush(self, key)
+
+    def _digest_total_count(self) -> int:
+        return _digest._digest_total_count(self)
+
+    def _digest_pool_lines(self) -> list:
+        return _digest._digest_pool_lines(self)
+
+    def _digest_clear(self) -> int:
+        return _digest._digest_clear(self)
+
     def _cleanup_old_media(self):
         return _queue._cleanup_old_media(self)
 
@@ -1445,6 +1663,8 @@ class MsgForward(star.Star):
             for task in list(tasks):
                 task.cancel()
         self._queue_tasks.clear()
+        if self._digest_worker_task is not None:
+            self._digest_worker_task.cancel()
         if self._cleanup_task is not None:
             self._cleanup_task.cancel()
         logger.info("[astrbot_plugin_msg_forward_cc] MsgForward plugin terminated")

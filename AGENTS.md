@@ -13,7 +13,7 @@
 
 基于 **AstrBot** 框架的跨平台消息转发插件（AGPL-3.0），用于在不同聊天平台（QQ、微信、Telegram、Discord 等）之间同步消息、桥接群聊。由 [Siaospeed/astrbot_plugin_msg_transfer](https://github.com/Siaospeed/astrbot_plugin_msg_transfer) 修改而来，作者 XTsat。
 
-核心能力：通过「转发规则」把 A 会话的消息自动同步到 B 会话，支持来源信息标注、规则启停与备注、多源多目标规则、消息过滤、用户黑白名单（按发送者 UID）、转发冷却、发送队列、内容类型筛选、@ 转发与昵称反查、媒体本地化转发、媒体下载代理三态。
+核心能力：通过「转发规则」把 A 会话的消息自动同步到 B 会话，支持来源信息标注、规则启停与备注、多源多目标规则、消息过滤、用户黑白名单（按发送者 UID）、转发冷却、发送队列、定时汇总（定时队列池：攒一批按周期合并成一条聊天记录）、内容类型筛选、@ 转发与昵称反查、媒体本地化转发、媒体下载代理三态。
 
 最小依赖：AstrBot 4.x 运行时 + 纯 Python 标准库 + AstrBot API。文件清单与目录树见 [`docs/structure.md`](docs/structure.md)。
 
