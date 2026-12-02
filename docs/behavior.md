@@ -96,7 +96,7 @@
 8. `self.context.send_message(target, event.chain_result(new_chain))` 发送，成功后写入冷却时间戳；单目标失败不影响其他目标
 9. 失败三级兜底：① 超时类失败（`_is_send_timeout`）先用 `_send_with_timeout_retry` 原链短延迟（3s）重发至多 2 次；② 仍失败 → AstrBot 核心重新本地化所有媒体重试；③ 仍失败且含媒体 → `_prepare_chain_fallback`（远程 URL 本地化，走规则级代理三态）重试；仍失败记录错误
 
-**队列模式下的冷却（有意设计，非 bug）**：队列分支先于冷却检查 `continue`，冷却判断与写入只在即时发送路径执行、后台 worker 不读 `_cooldowns`，因此规则同时配置冷却与队列间隔时冷却**实际失效**，只有队列间隔在限流；`_cooldown_ignored(rule)` 判定（`queue_enabled` 开启且规则队列间隔 > 0），`_format_rules` / `cmd_filter_list` 显示 `❄失效(队列中)` / `❄Ns（队列中失效）` 标记，`forward_message` 按 `_cooldown_warned`（rule_key 去重）只告警一次。
+**队列模式下的冷却（有意设计，非 bug）**：队列分支先于冷却检查 `continue`，冷却判断与写入只在即时发送路径执行、后台 worker 不读 `_cooldowns`，因此规则同时配置冷却与队列间隔时冷却**实际失效**，只有队列间隔在限流；`_cooldown_ignored(rule)` 判定（`queue_enabled` 开启且规则队列间隔 > 0），`_format_rules` / `cmd_filter_list` 显示 `❄失效(队列中)` / `❄Ns（队列中失效）` 标记（定时汇总模式下同理显示 `❄失效(定时汇总中)`，规则行另带 `⏱N分钟` 汇总周期标记），`forward_message` 按 `_cooldown_warned`（rule_key 去重）只告警一次。
 
 **队列 worker（`_queue_worker` / `_send_queue_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶，worker 只做派发；三种模式桶内都逐条串行（同一时刻最多一个在途发送，`_queue_tasks` 按桶记录在途任务集合），不同规则之间始终并行。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）、per_message 按条目自带的 `due_at`（入队时算好：队列空闲满一个间隔则取到达时刻直接发，否则取「上一条计划时刻 + 间隔」，`_queue_due_at` + `_PacedQueue.head_due`）派发；桶内仍逐条串行，因此实际发出只会晚于计划、不会早，顺序不变；`_rule_next_send` 对 per_message 不参与调度。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
 

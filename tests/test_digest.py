@@ -313,3 +313,17 @@ class TestForwardMessageWiring:
         await p.forward_message(FakeEvent([Plain(text="立即")]))
         assert len(p.context.sent) == 1
         assert p._digest_total_count() == 0
+
+
+class TestRuleListMarkers:
+    def test_list_shows_digest_marker_and_cooldown_invalid(self):
+        p = make_plugin({"rules": [make_rule(digest_interval_minutes=60, cooldown_seconds=30)]})
+        line = p._format_rules([(1, p.config["rules"][0])])[0]
+        assert "⏱60分钟" in line
+        assert "❄失效(定时汇总中)" in line
+
+    def test_list_without_digest_keeps_queue_marker(self):
+        p = make_plugin({"rules": [make_rule(queue_interval_seconds=5, cooldown_seconds=30)]})
+        line = p._format_rules([(1, p.config["rules"][0])])[0]
+        assert "⏱" not in line
+        assert "❄失效(队列中)" in line

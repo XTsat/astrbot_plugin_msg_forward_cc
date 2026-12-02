@@ -109,7 +109,7 @@ def _toggle_rule_field(self, rid: str, field: str, on_text: str, off_text: str) 
 
 
 def _format_rules(self, items) -> list:
-    """把 (规则编号, 规则) 对列表格式化为展示行（启用/隐藏/冷却/队列间隔/队列长度/@反查/内容类型/用户名单状态）。
+    """把 (规则编号, 规则) 对列表格式化为展示行（启用/隐藏/冷却/定时汇总周期/队列间隔/队列长度/@反查/内容类型/用户名单状态）。
 
     供 /mf list 与 /mf listall 复用，避免两处重复；编号由调用方决定
     （list 传原始编号，listall 传 1..n 递增编号）。"""
@@ -120,9 +120,14 @@ def _format_rules(self, items) -> list:
         cd = self._cooldown_for(r)
         qi = self._queue_interval_for(r)
         qi_str = f"⏳{qi}s" if qi > 0 else ""
-        # 队列模式下冷却检查被跳过（队列分支先于冷却检查 continue），标记失效避免误判
+        # 定时汇总周期：> 0 时消息进汇总池，按周期合并成一条聊天记录发出
+        di = self._digest_interval_for(r)
+        di_str = f"⏱{di}分钟" if di > 0 else ""
+        # 汇总 / 队列模式下冷却检查被跳过（两个分支都先于冷却检查 continue），标记失效避免误判
         if cd <= 0:
             cd_str = ""
+        elif di > 0:
+            cd_str = "❄失效(定时汇总中)"
         else:
             cd_str = "❄失效(队列中)" if self._cooldown_ignored(r) else f"❄{cd}s"
         qmax = self._rule_queue_max_size(r)
@@ -145,7 +150,7 @@ def _format_rules(self, items) -> list:
             sf_str = f"👤名单{len(sender_entries)}人"
         else:
             sf_str = ""
-        parts = [en_status, f"#{idx}", self._rule_name(r), hide_status, cd_str, qi_str, qmax_str, at_str, ct_str, sf_str]
+        parts = [en_status, f"#{idx}", self._rule_name(r), hide_status, cd_str, di_str, qi_str, qmax_str, at_str, ct_str, sf_str]
         lines.append(" ".join(p for p in parts if p))
     return lines
 
