@@ -1,0 +1,135 @@
+# 指令与转发行为
+
+> 本文件是 [`../AGENTS.md`](../AGENTS.md) 的细则页：命令表、bindraw 解析、UMO 格式、主转发逻辑（`forward_message`）、过滤系统与内容类型筛选。
+> 不在自动注入范围内，需要时用 `read` 打开。
+
+---
+
+## 命令表（全部命令除 help 外均为 ADMIN 权限）
+
+| 命令 | 权限 | 功能 |
+|------|------|------|
+| `mf help` | 全部 | 按分组树状显示帮助（绑定/规则/冷却/过滤/内容类型/发送队列） |
+| `mf add` | 管理员 | 生成 6 位绑定码存入 pending.json，目标会话用 `bind` 接受 |
+| `mf bind <code>` | 管理员 | 弹出绑定码创建规则（当前会话为目标），默认 `hide_header` 取自 `default_hide_header` |
+| `mf bindraw [源平台] 源ID [目标平台] 目标ID` | 管理员 | 直接建规则（见 6.3） |
+| `mf del <编号>` | 管理员 | 删除规则（1-based 索引，与 `/mf list` 显示一致） |
+| `mf list` | 管理员 | 列出当前会话（source_umo 匹配）的规则；标记：🟢/⛔ 启停、🔒/🔓 隐藏、❄冷却、⏳队列间隔、📮队列上限、🔔@反查、📦内容类型 |
+| `mf listall` | 管理员 | 列出所有规则（同上标记） |
+| `mf hide <编号>` | 管理员 | 切换单条规则 hide_header |
+| `mf toggle <编号>` | 管理员 | 启用/停用一条规则（enabled 字段） |
+| `mf remark <编号> [备注]` | 管理员 | 设置规则备注（留空清除，恢复默认显示） |
+| `mf cooldown` | 管理员 | 查看冷却配置 |
+| `mf cooldown default <秒>` | 管理员 | 设置全局默认冷却（0=关闭） |
+| `mf cooldown <编号> <秒\|inherit>` | 管理员 | 设置规则级冷却（inherit=重置继承全局） |
+| `mf filter` | 管理员 | 只读查看全局+规则级过滤配置、指令处理方式、用户名单摘要、冷却配置、队列配置 |
+| `mf sender` | 管理员 | 查看用户黑白名单配置（全局 + 规则级） |
+| `mf sender default <off\|blacklist\|whitelist>` | 管理员 | 设置全局用户名单模式 |
+| `mf sender default add\|del <UID...>` / `clear` | 管理员 | 增删 / 清空全局用户名单（UID 见 `/sid`） |
+| `mf sender <编号> <模式\|inherit>` | 管理员 | 设置规则级用户名单模式（inherit=继承全局） |
+| `mf sender <编号> add\|del <UID...>` / `clear` | 管理员 | 增删 / 清空规则级用户名单（UID 见 `/sid`） |
+| `mf content` | 管理员 | 查看内容类型筛选配置 |
+| `mf content list` | 管理员 | 查看可选内容类型与别名 |
+| `mf content default <类型...>` | 管理员 | 设置全局默认（all=全选） |
+| `mf content <编号> <类型...>` | 管理员 | 设置某规则内容类型（多选） |
+| `mf content <编号> inherit` | 管理员 | 重置为继承全局默认 |
+| `mf queue status` | 管理员 | 查看发送队列状态：总开关/消费状态(暂停/运行)/默认间隔/总上限/媒体保留/当前积压 + 各规则队列（间隔/长度上限/当前积压）表格 |
+| `mf queue on` / `off` | 管理员 | 发送队列总开关 |
+| `mf queue interval <秒>` | 管理员 | 设置全局默认队列间隔（0=关闭） |
+| `mf queue maxsize` | 管理员 | 查看总上限与各规则长度上限 |
+| `mf queue maxsize <条数>` | 管理员 | 设置全局总上限（0=不限制） |
+| `mf queue maxsize default <条数>` | 管理员 | 同上（与规则编号区分） |
+| `mf queue maxsize <编号> <条数>` | 管理员 | 设置某规则队列长度上限（0=不限制） |
+| `mf queue maxsize <编号> inherit` | 管理员 | 重置为继承全局上限 |
+| `mf queue retention <小时>` | 管理员 | 队列媒体缓存保留时长（0=默认 24） |
+| `mf queue set <编号> <秒>` | 管理员 | 设置某规则队列间隔（0=关闭该规则队列） |
+| `mf queue set <编号> inherit` | 管理员 | 重置为继承全局默认 |
+| `mf queue clear` | 管理员 | 清空积压队列与媒体缓存 |
+| `mf queue pause` / `resume` | 管理员 | 暂停/恢复队列消费 |
+
+**README 命令表格式**：README 的命令表至少包含「指令 / 说明」两列；同一组命令存在权限差异时加「权限」列（取值：全部 / 管理员）。新增或修改命令时，本表、`/mf help` 树与 README 命令表三处同步。
+
+**已移除的命令（不要再实现或引用）**：`mf at` 指令组（`at` / `at on|off` / `at <编号>` / `at cache` / `at test`）、`/mf filter cmd …` 与 `/mf filter prefix …` 子命令已于 2026-11-03 移除——@ 昵称反查（`at_nickname_lookup` 等）只在 WebUI 配置页设置；指令是否转发改由内容类型「指令」控制（见 6.7）；唤醒词只跟随 AstrBot 全局 `wake_prefix`，插件不提供前缀设置。
+
+**`hide` 与 `hidelist` 说明**：`hidelist` / `hidelistall` 命令已在 v0.4.6 移除（来源信息状态由 `/mf list` / `/mf listall` 的 🔒/🔓 标记覆盖），**不要再实现或引用它们**。
+
+## bindraw 解析逻辑（`build_umo`）
+
+- 平台简写表：`df=default`、`qq=aiocqhttp`、`wx=weixin_oc`、`tg=telegram`、`dc=discord`
+- plat 小写化，以 `s` 结尾 → FriendMessage 并去掉 `s`；`default` 或空 → `default` 平台；`len(plat_key) > 3` 时直接用原字符串作为平台标识（如 `aiocqhttp`、`weixin_oc`）
+- ID 末尾 `s` 且平台无 `s` 后缀时也转私聊（如 `/mf bindraw 654321 123456s`）
+- 参数省略形式：2 参（源ID 目标ID，平台均 default）、3 参（源ID 目标平台 目标ID 或 源平台 源ID 目标ID）、4 参（完整）
+
+## UMO（Unified Message Origin）
+
+格式 `平台名:消息类型:会话ID`，消息类型为 `GroupMessage`（群聊）/ `FriendMessage`（私聊）。规则中 `source_umo` / `target_umo` 为**每行一条的多值文本**（兼容旧 list 格式，见 `_umo_list` / `_migrate_legacy_umo_lists`）。
+
+`_rule_key(rule)`：由规则自身 source_umo/target_umo 内容派生的稳定标识（`src=>dst`），用于队列积压按规则归集统计——规则增删/排序/重启恢复后已入队消息仍能正确归属。
+
+## 主转发逻辑 `forward_message`（事件监听）
+
+**顺序保证**：AstrBot 的 `event_bus.dispatch` 给每条消息事件单独 `create_task` 并发执行，而聊天记录要先 `get_forward_msg` 拉取、队列模式还要本地化媒体，比纯文字慢得多——不串行化时后到的消息会先入队 / 先发送，目标端看到的顺序就反了（队列间隔越大越明显）。因此 `forward_message` 先做入口判断（无规则 / 指令未勾选 / 用户名单不放行，全是只读配置的同步判断），再按 `source_umo` 取顺序锁，把整条事件交给 `_forward_event(event, source_umo, rules, command_name, is_command)` 处理：同一来源会话的消息严格按到达顺序入队 / 发送，不同来源互不阻塞。锁对象在无人使用（引用计数归零）时回收，避免按来源无限增长。所有节奏模式都只按 `source_umo` 一把锁（不再按消息类型拆车道）。
+
+事件级流程（匹配 source 命中的所有规则前）：
+1. `event.get_messages()` 取原始链
+2. `_sanitize_chain_for_forward`：清洗无效 @（空目标丢弃/降级文本；纯数字与 all 保留）
+3. `_sanitize_file_chain_for_forward`：File 组件仅保留 URL
+4. `_resolve_file_urls`：无 URL 的 File 尝试从原始 OneBot 消息获取下载 URL（`get_group_file_url`）
+5. `_expand_forward_components`：合并转发（`Forward` 只带源会话 resId，直接透传会让目标端显示打不开的卡片）→ 用 `get_forward_msg` 拉取内容重建 `_ForwardNodes`，按配置 `forward_node_avatar` 用发送者昵称反查真实 QQ 号（头像用）、递归展开节点内嵌套记录、按配置 `forward_keep_time` 保留每条消息的原始发送时间、按配置 `forward_card_preview` 决定卡片预览行显示来源 + 标题（默认）/ 仅标题 / `[卡片消息]`；拉取失败降级为 `[聊天记录]` 文本
+
+逐规则流程：
+1. 跳过 `enabled=false` 规则；`_should_forward(event, rule)` 过滤检查（关键词 / 正则，规则级优先，inherit 继承全局）；`_should_forward_by_sender(event, rule)` 用户黑白名单检查（按发送者，见 6.6）；指令消息不走这里，由下一步的内容类型判定
+2. 内容类型筛选 `_content_types_for` + `_filter_chain_by_types(..., is_command)`（事件级 `_command_name(event)` 识别一次，指令消息整体按 `command` 类型判定）；过滤后为空则跳过（不转发、不占冷却）——指令消息默认就死在这一步
+3. 队列分支：`queue_interval > 0` 且 `queue_enabled` 时消息不直接发送而是入队 `_enqueue_send`（**先于冷却检查**），由后台 worker 按间隔依次发送；入队前两级上限检查——先全局 `queue_max_size`（总上限），再规则级 `queue_max_size`，任一达到即丢弃并记录 error 日志。入队前的媒体本地化按 `queue_localize_media` 策略（`_queue_localize_mode`）：auto 下命中原生转发的记录跳过本地化（worker 成功时用不到重建链），其余只拷贝可能失效的媒体；always 全部本地化；off 完全不本地化
+4. 冷却检查 `_cooldown_for(rule)`：规则显式值优先（0=关闭本规则冷却），未设置时继承 `default_cooldown_seconds`；冷却期间跳过（冷却表纯内存，key = `source_umo|target_umo`）
+5. 主链：默认透传 `sanitized_chain`（媒体交给目标端自行下载）；`download_media_before_send` 开启时先 `_prepare_chain_for_forward` 本地化
+6. 逐目标：At 策略（反查开启且选中 @ 类型 → `_sanitize_at_chain_for_target` + `_resolve_at_mentions` 精确 @；默认 → `_textify_at_chain` 转文本）；`_degrade_forward_for_target` 在目标平台不支持 `Nodes` 时把合并转发降级为 `[聊天记录]` 文本；`_should_attach_header` 判定后前置来源头（末尾 `\n\n\u200b` 零宽空格避免连续换行问题）
+7. `self.context.send_message(target, event.chain_result(new_chain))` 发送，成功后写入冷却时间戳；单目标失败不影响其他目标
+8. 失败三级兜底：① 超时类失败（`_is_send_timeout`）先用 `_send_with_timeout_retry` 原链短延迟（3s）重发至多 2 次；② 仍失败 → AstrBot 核心重新本地化所有媒体重试；③ 仍失败且含媒体 → `_prepare_chain_fallback`（远程 URL 本地化，走规则级代理三态）重试；仍失败记录错误
+
+**队列模式下的冷却（有意设计，非 bug）**：队列分支先于冷却检查 `continue`，冷却判断与写入只在即时发送路径执行、后台 worker 不读 `_cooldowns`，因此规则同时配置冷却与队列间隔时冷却**实际失效**，只有队列间隔在限流；`_cooldown_ignored(rule)` 判定（`queue_enabled` 开启且规则队列间隔 > 0），`_format_rules` / `cmd_filter_list` 显示 `❄失效(队列中)` / `❄Ns（队列中失效）` 标记，`forward_message` 按 `_cooldown_warned`（rule_key 去重）只告警一次。
+
+**队列 worker（`_queue_worker` / `_send_queue_item` / `_send_queued_item`）**：按规则（`rule_key`）分桶，worker 只做派发；三种模式桶内都逐条串行（同一时刻最多一个在途发送，`_queue_tasks` 按桶记录在途任务集合），不同规则之间始终并行。计时有三种模式（`queue_pacing_mode`）：finish 按「发送完成 + 间隔」、start（默认）按「开始发送 + 间隔」（`_queue_next_send_at`，发送耗时超过间隔时结束后立即补发）、per_message 按条目自带的 `due_at`（入队时算好：队列空闲满一个间隔则取到达时刻直接发，否则取「上一条计划时刻 + 间隔」，`_queue_due_at` + `_PacedQueue.head_due`）派发；桶内仍逐条串行，因此实际发出只会晚于计划、不会早，顺序不变；`_rule_next_send` 对 per_message 不参与调度。发送前若 `has_media` 则实时注册文件服务 URL（`_prepare_chain_for_media_urls`），失败走同样的超时重试与两级媒体降级；`_queue_paused` 时停止消费；发送成功/丢弃后 `_remove_persisted_item` 并从 `_queue_rule_counts` 减计数。队列持久化条目记录 `rule_key`、序列化链、header_text、has_media、代理三态。
+
+**三种节奏的实际发出时刻（间隔 1s、每条发送调用很快时实测；三种都桶内串行）**：
+
+| 场景 | finish | start | per_message |
+|---|---|---|---|
+| 队列空闲来一条 | 0s | 0s | 0s |
+| 两条紧随到达（0s / 0.05s） | 0s、1.0s | 0s、1.0s | 0s、1.0s |
+| 三条连发（0s / 0.2s / 0.4s） | 0s、1.0s、2.0s | 0s、1.0s、2.0s | 0s、1.0s、2.0s |
+| 上一条发出后 0.5s 又来一条 | 0s、1.0s | 0s、1.0s | 0s、1.0s |
+| 空闲 3s 后来一条 | 0s、3.0s | 0s、3.0s | 0s、3.0s |
+| 首条本地重建 1.5s（> 1s）、第二条 0.05s 到 | 1.5s、2.5s | 1.5s、1.5s | 1.5s、1.5s |
+
+finish 与 start 只在「上一条发送任务本身耗时超过间隔」时不同：finish 会把这段耗时额外叠加一个间隔（下一条被推后），start 则在它发完后立即补发。per_message 与它们的分界在「间隔从哪算」：它按计划时刻累加（空闲满一个间隔时直接发），计划时刻入队时定死，重建 / 发送慢只会让实际发出晚于计划，不会打乱已排好的间隔。
+
+## 过滤系统
+
+- 模式：`off`（不过滤）/ `blacklist`（命中不转发）/ `whitelist`（命中才转发）
+- 模式优先级：规则级 `filter_mode`（inherit → 全局 `filter_mode`）> 全局
+- 规则列表：规则级 `filter_patterns` 非空用它，否则继承全局 `filter_patterns`
+- 条目解析 `_parse_filter_item`：`regex:` 前缀 → 正则（`re.search`），其余 → 关键词（小写包含匹配，不区分大小写）
+- 指令消息不在这里判：以唤醒词开头的整条消息由 `_command_name(event)` 识别后交给内容类型「指令」（见 6.7），`filter_mode=whitelist` 也拦不住/放不过它
+- 指令识别在原始消息链上做（见 2.3）：`event.message_str` 已被 AstrBot 摘掉唤醒词，不能用它判断；唤醒词只取 AstrBot 全局 `wake_prefix`（NFKC 兼容全角 `／`、`！`）
+- `_unwrap_patterns`：兼容 text（按行拆分）和 template_list（取 dict 的 `rule` 字段）两种配置格式
+
+**用户黑白名单（按发送者过滤，与上面的消息内容过滤相互独立、同时生效）**：
+
+- 模块级 `_sender_filter_mode(value)` / `_unwrap_sender_entries(value)`：模式归一化（off / blacklist / whitelist，未知值回退 off）/ 名单归一化（兼容 text 每行一条与 list，去空行、去重、保序）
+- **身份只认 UID**：条目即 AstrBot `/sid` 输出的 UID（`event.get_sender_id()`），精确字符串比较；不做昵称、QQ 号形态、正则等模糊匹配，避免认错人（昵称重名 / 改名片都不影响判定）
+- `_sender_entry_hits(entry, sender_id, platform_name, platform_id)`：单条命中——`UID` 与 `sender_id` 精确相等；`BotID:UID` / `平台名:UID` 额外要求前缀匹配 `event.get_platform_id()` / `get_platform_name()`（多适配器同号时区分实例）；无 UID 一律不命中
+- `_sender_filter_allows(mode, entries, sender_id, platform_name, platform_id)`：`blacklist` 命中不放行、`whitelist` 命中才放行；**名单为空一律放行**（避免误开白名单后一条都转发不出去，与关键词过滤的空列表语义一致）
+- `_sender_filter_for(rule, config)`：解析规则生效的 (模式, 名单)——规则级 `sender_filter_mode` 非 inherit 时覆盖模式，规则级名单非空时覆盖全局名单，否则继承全局
+- `MsgForward._should_forward_by_sender(event, rule)`：取 `event.get_sender_id()`（以及 `get_platform_name()` / `get_platform_id()`）判定，不放行则 `logger.debug` 记录（带插件名前缀）后跳过该规则；`forward_message` 里除逐规则检查外，事件级还有一次 `all(...)` 提前返回，避免命中规则全都不放行时白做合并转发展开
+- `/mf sender` 命令增删名单：条目存为多行 text（`_sender_view_text` / `_sender_usage_text` 负责展示与用法）；清空时删除字段（规则级回到继承全局名单、全局回到不按用户过滤）
+
+## 内容类型筛选与 @ 转发
+
+- 内容类型键：`plain` 文字 / `command` 指令 / `image` 图片 / `face` 表情（仅 QQ 内置表情 Face 组件）/ `record` 语音 / `video` 视频 / `file` 文件 / `at` @提及 / `other` 其他；QQ 收藏的表情/表情包以图片形式到达，归入「图片」
+- **「指令」是消息级类型**：以唤醒词开头的整条消息（`_command_name(event)` 命中）归入 `command`，`_filter_chain_by_types(chain, allowed, is_command=True)` 直接按「是否勾选 `command`」整体保留或整体丢弃；`default_content_types` 与规则级 `content_types` 默认都不含它，因此**指令消息默认不转发**，勾上才转
+- 合并转发（聊天记录，`Nodes`）归入「其他」类型：勾选「其他」才会转发聊天记录；目标平台不支持合并转发（非 `aiocqhttp` / `satori`）时降级为 `[聊天记录]` 文本
+- 纯媒体转发（未选中「文字」）时不附带来源信息头（`_should_attach_header`）
+- @ 转发默认策略：At 一律转为文本 `@昵称`（不发送真实 At 组件，彻底规避协议端解析/群成员查询超时）
+- @昵称反查（可选增强，默认关闭，**只在 WebUI 配置**：`at_nickname_lookup` / `at_nickname_lookup_cache_ttl` / 规则级 `at_nickname_lookup`）：开启后按目标群成员列表把 `@昵称` 反查为目标群真实 `qq` 再精确 @；反查顺序「qq 精确匹配优先，昵称兜底」；群成员列表按群缓存（默认 300s），昵称重名跳过反查，拉取失败/无 QQ 协议端/目标非 QQ 群时静默降级，不影响转发
+

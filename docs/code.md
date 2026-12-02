@@ -1,0 +1,212 @@
+# 代码规范
+
+> 本文件是 [`../AGENTS.md`](../AGENTS.md) 的细则页：技术栈与依赖、插件骨架、命名、类型、注释、日志、错误处理、并发、回复与权限，以及指令注册与配置读取的写法。
+> 不在自动注入范围内，需要时用 `read` 打开。
+
+---
+
+## 技术栈与依赖
+
+- **Python 3.12+**（AstrBot ≥ v4.14.7 的运行要求；更早的 4.x 曾是 3.10，现版本已不支持）
+- **AstrBot API**：`astrbot.api.star`（Context, Star, register, StarTools）、`astrbot.api.event`（filter, AstrMessageEvent）、`astrbot.api`（logger, AstrBotConfig）
+- **依赖管理**：`requirements.txt` 中声明，复杂依赖优先 **惰性 import**（在方法内 import，避免启动时强制加载）
+- **禁止引入**：不引入与原功能无关的依赖；非必要不新增 `requirements.txt` 声明
+- **日志库**：唯一来源是 `from astrbot.api import logger`（AstrBot 官方插件文档要求「使用 `astrbot.api` 的 logger，而不是 `logging` 模块」）。**禁止** `import logging` / `logging.getLogger(...)` / `logging.basicConfig(...)`，也禁止 `loguru` 等第三方日志库、禁止把日志库写进 `requirements.txt`。理由与分层项目的写法见下文「日志」
+- AstrBot 运行时已自带的依赖（如 `aiohttp`、`certifi`）可在惰性 import 中引用，import 失败时优雅降级
+
+## 插件骨架
+
+最小骨架见 `scaffold/main.py.template`（复制即用）。要点：
+
+- 入口是 `Star` 子类，用 `@register(PLUGIN_NAME, 作者, 描述, 版本)` 注册；`__init__` 收 `Context` 与 `AstrBotConfig`。
+- 命令用 `@filter.command_group` / `@xxx_group.command` 注册；管理类命令加 `@filter.permission_type(filter.PermissionType.ADMIN)`。
+- `@register` 的版本参数**不是版本源**——插件版本以 `metadata.yaml` 的 `version` 为准（见 [`changelog.md`](changelog.md)）。
+
+## 命名约定
+
+| 元素 | 约定 |
+|------|------|
+| 模块级常量 | `UPPER_SNAKE`（`DEFAULT_TIMEOUT`、`MAX_CONCURRENCY`） |
+| 私有方法 | `_` 前缀 + `snake_case`（`_rebuild_media_component`） |
+| Web API 方法 | `api_` 前缀 |
+| 命令方法 | `cmd_` 前缀 |
+| 类名 | `PascalCase`（`MsgForward`、`ModelStatusPlugin`） |
+| 文件名 | `snake_case`（`main.py`、`_conf_schema.json`） |
+
+## 类型与语法
+
+- Python 3.12+ 现代联合类型写法（`dict \| None`、`list[dict]`、`tuple[str, str]`）
+- 函数签名**必须完整类型注解**（参数 + 返回类型）；用 `yield` 返回结果的命令/事件处理方法标注为 `AsyncGenerator[MessageEventResult, None]`
+- 禁止 `Any` 作为类型注解（除非调用方签名强制要求）
+- 禁止 `# type: ignore`（无理由的类型作弊）
+
+## 注释规范
+
+- **注释只写 non-obvious reason**：解释「为什么这么做」，而不是「做了什么」（代码本身应自文档化）
+  - 坏：`# 设置超时时间为30秒`（代码已写 `timeout = 30`）
+  - 好：`# 30秒超时，因为上游API的SLA承诺P99为25秒`
+- **禁止残留 intermediate attempts**：不保留被注释掉的旧代码、TODO 但未完成的方案、调试输出
+- 方法级 docstring 用中文说明用途/参数/返回（仅对 `_` 开头私有方法可省略，如果用途足够明显）
+- 代码分区用 `# ---- 分区名 ----` 分隔条
+
+## 日志
+
+- **日志来源唯一**：`from astrbot.api import logger`。**禁止** `import logging` / `logging.getLogger(...)`（含「SDK 缺失时退回标准库」这类降级分支），**禁止** `loguru` 等第三方库——它按调用位置路由到 `astrbot.plugin.<插件名>`，自建 logger 会让插件详情页的独立日志等级与筛选失效。
+- **要脱离 AstrBot 单测的层**：留一个可注入出口（如 `core/logger.py` 的 `get_logger()`/`set_logger()`），由 `main.py` 在 `initialize()` 注入，未注入时写 stderr 兜底。用一条 AST 测试守住「全仓无 `import logging`/`loguru`」。
+- 统一 `logger.info/warning/error`，**必须带 `[{PLUGIN_NAME}]` 前缀**
+- 错误信息带 emoji 前缀（`❌`、`⚠️`）
+- 精确捕获异常类型（`asyncio.TimeoutError`），禁止空 `except: pass`（除非注释说明理由）
+- 异常分类记录：ValueError = 非法参数，OSError = 文件/IO 错误；单规则失败不影响其它规则
+
+## 错误处理与防御性编程
+
+- 面对不规范的输入必须优雅 fallback（参考 `_get_safe_plugin_info` 风格）
+- 外部 IO 必须 try/except 并记录日志，**不允许静默吞异常**
+- 配置值防御式校验：`max(1, int(...))`、`(TypeError, ValueError)` → 默认值
+- 降级链路清晰：首选方案 → 兜底方案 → 占位文本
+
+## 并发
+
+- 异步方法使用 `async/await`，**禁止阻塞事件循环**
+- 并发限制用 `asyncio.Semaphore(MAX_CONCURRENCY)` + `asyncio.as_completed`，`finally` 中取消未完成任务
+- 渲染/计算重活必须走 `asyncio.to_thread` 或子进程
+- `ProcessPoolExecutor` 即用即销（`with ProcessPoolExecutor(...)`），子进程结束强制释放内存
+
+## 回复消息
+
+- 统一 `yield event.plain_result(...)`
+- 用户可读输出用中文 + emoji 图标风格
+
+## 权限控制
+
+- 管理类命令加 `@filter.permission_type(filter.PermissionType.ADMIN)`
+
+## 指令注册
+
+```python
+@filter.command_group("pfx")           # 指令前缀 /pfx
+def pfx_group(self) -> None:
+    pass
+
+@pfx_group.command("sub")              # 子命令 /pfx sub
+@filter.permission_type(filter.PermissionType.ADMIN)
+async def cmd_sub(
+    self, event: AstrMessageEvent
+) -> AsyncGenerator[MessageEventResult, None]:
+    yield event.plain_result("结果")
+```
+
+## 事件监听
+
+```python
+@filter.event_message_type(filter.EventMessageType.ALL)
+async def on_message(
+    self, event: AstrMessageEvent
+) -> AsyncGenerator[MessageEventResult, None]:
+    # 处理全部消息（若不 yield，则标注 -> None）
+    pass
+```
+
+## 命令表格式（README 中呈现）
+
+| 命令 | 权限 | 说明 |
+|------|------|------|
+| `/pfx help` | 全部 | 显示帮助 |
+| `/pfx sub` | 管理员 | 子功能说明 |
+| `/pfx sub <参数>` | 管理员 | 带参说明 |
+
+## 配置读取模式
+
+```python
+DEFAULT_SETTINGS = {
+    "timeout": 30,
+    "max_retries": 3,
+}
+
+# 合并：只保留已知字段，丢弃未知字段
+settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
+```
+
+---
+
+## 本项目补充规范
+
+### 类型与语法
+
+- Python 3.10+ 现代联合类型写法（`str | None`、`list[dict]`、`tuple[str, str]`）
+- 函数签名完整类型注解（参数 + 返回类型）；用 `yield` 返回结果的命令/事件处理方法标注为 `AsyncGenerator[MessageEventResult, None]`
+- 现有历史代码部分命令方法未标注返回类型（现状差距）；**新增/修改代码严格执行完整注解，不主动大规模重构旧代码**
+- 不 yield 的事件监听方法标注 `-> None`；`AsyncGenerator[MessageEventResult, None]` 只用于真正 yield 的命令 / 事件处理方法
+- 禁止 `Any` 作为类型注解（调用方签名强制要求时除外），禁止 `# type: ignore`
+- `@register` 传入的版本号、README 版本徽章、i18n 版本文案**都不是版本源**；需要「插件版本」时一律以 `metadata.yaml` 的 `version` 为准（发布时同步，见 7.1）
+
+### 命名约定
+
+| 元素 | 约定 |
+|------|------|
+| 模块级常量 | `UPPER_SNAKE`（`_MIME_EXT_MAP`、`_DEFAULT_MEDIA_EXT`、`_QQ_TARGET_PLATFORMS`） |
+| 模块级工具函数 | `snake_case`，下划线前缀区分内部实现（`_download_url_to_local`） |
+| 私有方法 | `_` 前缀 + `snake_case`（`_should_forward`） |
+| Web API 方法 | `api_` 前缀（本插件无 Web API，未来加 `register_web_api` 处理器时遵循） |
+| 命令方法 | `cmd_` 前缀（`cmd_bindraw`、`cmd_queue_status`） |
+| 类名 | `PascalCase`（`MsgForward`、`MsgForwardStore`） |
+| 文件名 | `snake_case`（`main.py`、`_conf_schema.json`） |
+
+### 注释与日志
+
+- 注释只写 non-obvious reason；docstring 用中文说明用途/参数/返回（私有方法用途明显可省略）；禁止残留被注释掉的旧代码与调试输出
+- 代码分区用 `# ---- 分区名 ----` 分隔条
+- **日志来源唯一**：`from astrbot.api import logger`。**禁止** `import logging` / `logging.getLogger(...)`（含「SDK 缺失时退回标准库 logging」这类降级分支），也**禁止** `loguru` 等第三方日志库——AstrBot 官方插件文档原文是「请务必使用 `from astrbot.api import logger` 来获取日志对象，而不是使用 `logging` 模块」。`astrbot.api.logger` 按**调用位置**路由到本插件专属 logger（`astrbot.plugin.<插件名>`），插件内任意模块直接 import 即自动归属，无需自建或层层传递；自建 logger 的名字对不上这条链路，日志没有插件归属、插件详情页的独立日志等级与面板按插件筛选都不生效
+- 日志统一 `logger.info/error/warning`，错误信息带 ❌/⚠️ emoji 前缀；分类记录（ValueError = 非法参数/非法 session，OSError = 文件/IO 错误）；单规则失败不影响其他规则；禁止空 `except: pass`（除非注释说明理由）
+- **新增 / 修改的日志必须带 `[astrbot_plugin_msg_forward_cc]` 前缀**（对齐远端模板）；历史日志未带前缀，不强制回改
+- 精确捕获异常类型（`asyncio.TimeoutError`、`OSError`、`ValueError` 等）；确需 `except Exception` 兜底时在注释里写明理由（历史代码已有此写法，不强制回改）
+- **可脱离 AstrBot 单测的层**（本项目为单文件，暂不适用；未来拆分时）：留一个可注入的 logger 出口（如 `core/logger.py` 的 `get_logger()` / `set_logger()`），由 `main.py` 在 `initialize()` 注入，未注入时写 stderr 兜底；并用一条 AST 测试守住「全仓无 `import logging` / `loguru`」
+
+### 错误处理与防御性编程
+
+- 面对不规范输入必须优雅 fallback：配置值防御式校验（`max(1, int(...))`、`(TypeError, ValueError)` → 默认值/降级）
+- 外部 IO 必须 try/except 并记录日志，不允许静默吞异常
+- 降级链路清晰：首选方案 → 兜底方案 → 占位文本（媒体下载失败 → `Plain` 占位）
+
+### 并发
+
+- 异步方法使用 `async/await`，禁止阻塞事件循环
+- 后台任务用 `asyncio.create_task`（队列 worker、定期清理），`terminate()` 中取消
+- 队列用 `asyncio.Queue`；冷却表/积压计数为纯内存 dict，无跨线程访问
+- 新增代码里的阻塞型 / CPU 密集操作（图片处理、大 payload 编解码、批量文件写入）走 `asyncio.to_thread`，禁止在事件循环里同步阻塞（历史的小文件同步写入不强制回改）
+- 需要限制并发时用 `asyncio.Semaphore(MAX_CONCURRENCY)` + `asyncio.as_completed`，并在 `finally` 中取消未完成任务
+- `ProcessPoolExecutor` 即用即销（`with ProcessPoolExecutor(...)`），子进程结束强制释放内存
+
+### 回复消息与权限
+
+- 回复消息统一 `yield event.plain_result(...)`
+- 用户可读输出用中文 + emoji 图标风格
+- 管理类命令加 `@filter.permission_type(filter.PermissionType.ADMIN)`；本项目除 `help` 外**全部命令均为 ADMIN 权限**（v0.4.7 起）
+
+### 配置文件操作
+
+- 配置文件改动后必须调用 `self.config.save_config()`
+- 数据文件写操作走 `save_json`（原子写入），不在业务代码里直接 `open().write()`
+
+### WebUI 视图（`views/`）
+
+本项目**不提供** WebUI 可视化视图（无 `views/`、`pages/` 目录）：只是让用户填几个配置项时用 `_conf_schema.json` 就够了，不为好看写页面。
+
+若未来确实需要视图（表单复杂、需要状态面板 / 日志 / 文件上传下载 / SSE 实时流 / 图表），按上游模板 4.10 执行，关键约束：
+- 目录 `views/<view>/index.html` 是唯一入口，不新建 `pages/`（旧兼容别名）；新增 / 删除视图后需重载插件
+- 前端零构建（原生 ES module + 自己的 CSS），通信只走 `window.AstrBotPluginView` bridge，**禁止裸 `fetch` / `new EventSource`**（沙箱 iframe 拿不到 Dashboard 会话，必然 401）；拿不到 bridge 要有中文兜底提示
+- 后端用 `context.register_web_api(f"/{PLUGIN_NAME}/<action>", ...)`，路由带插件名前缀、视图侧 endpoint 不带；服务端自己校验入参并限制上传大小
+- 沙箱没有 `allow-same-origin` / `allow-popups`：不能用 `localStorage` / `cookie` / `window.open` / `target="_blank"`
+- 标题 / 描述写 `.astrbot-plugin/i18n/<locale>.json` 的 `views.<view_name>.*`
+- 实现前先通读上游 4.10 全文（bridge 就绪时机、沙箱限制、自检清单）
+
+### 技术栈（本项目口径）
+
+- **Python 3.10+**（AstrBot 4.x 最低要求），现代联合类型写法（`dict | None`、`list[dict]`）。
+- **AstrBot API**：`astrbot.api.star`（star, Context, Star, StarTools）、`astrbot.api.event`（filter, AstrMessageEvent）、`astrbot.api`（logger, AstrBotConfig）、`astrbot.core.message.components`（At, Plain, Image, Record, Video, File, Face, Forward, Json, Node, Nodes）、`astrbot.core.message.message_event_result`（MessageEventResult）。
+- **依赖管理**：不引入新依赖，纯标准库（json/re/secrets/time/pathlib/string/tempfile/ssl/socket/urllib）+ AstrBot API；`aiohttp` / `certifi` 在 `_download_url_to_local` 内惰性 import（AstrBot 运行时已自带，仅用于兜底媒体下载，import 失败时降级为占位文本，不影响其余功能）；`astrbot.core.astrbot_config` / `astrbot.core.file_token_service` 在文件服务函数内惰性 import。
+- **禁止引入**：不引入与原功能无关的依赖，非必要不新增 `requirements.txt`（本项目无 `requirements.txt`）。
+
+### 指令组约定
+
+顶层命令组 `@filter.command_group("mf")`，嵌套子组 `@mf.group("queue")`，命令 `@mf.command("xxx")` / `@queue.command("xxx")`；除 `mf help` 外全部命令加 `@filter.permission_type(filter.PermissionType.ADMIN)`。命令表见 [`behavior.md`](behavior.md)。
