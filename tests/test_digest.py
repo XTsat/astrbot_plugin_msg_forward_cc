@@ -327,3 +327,22 @@ class TestRuleListMarkers:
         line = p._format_rules([(1, p.config["rules"][0])])[0]
         assert "⏱" not in line
         assert "❄失效(队列中)" in line
+
+
+class TestPersistenceThrottle:
+    def test_second_enqueue_is_throttled_then_forced_save_writes(self, tmp_path):
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk", interval_minutes=60)
+        first = p.digest_file.read_text(encoding="utf-8")
+        # 2 秒内的第二次入池不重写整池，只置脏标记（避免每条消息 O(n) 重写）
+        p._digest_enqueue(TARGET, [Plain(text="b")], "", rule_key="rk", interval_minutes=60)
+        assert p.digest_file.read_text(encoding="utf-8") == first
+        assert p._digest_dirty is True
+        # 强制落盘（worker 每轮开头 / flush / 清空走这条路）把两次都写进去
+        digest_mod._digest_save(p, force=True)
+        assert p._digest_dirty is False
+        restored = make_plugin({})
+        restored.digest_file = p.digest_file
+        restored._digest_restore()
+        assert restored._digest_total_count() == 2

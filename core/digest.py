@@ -25,6 +25,7 @@ from astrbot.core.message.message_event_result import MessageEventResult
 from ..domain.constants import (
     _DIGEST_MAX_NODES,
     _DIGEST_MAX_POOL_ITEMS,
+    _DIGEST_SAVE_MIN_INTERVAL,
     _FORWARD_NUMERIC_UIN_RE,
     _NODES_TARGET_PLATFORMS,
 )
@@ -176,11 +177,20 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
     return True
 
 
-def _digest_save(self) -> None:
-    """把汇总池写盘（digest.json）：链组件序列化，重启后仍能还原内容。"""
+def _digest_save(self, *, force: bool = False) -> None:
+    """把汇总池写盘（digest.json）：链组件序列化，重启后仍能还原内容。
+
+    默认按 `_DIGEST_SAVE_MIN_INTERVAL` 节流：入池是每条消息一次，整池重写是 O(n)，
+    高峰期每条都写会变成 O(n²) 白白拖慢事件循环。被节流掉的那次只置脏标记，
+    由 worker 下一轮补写（`force=True` 的调用点——flush / 清空 / 恢复——总是立即落盘）。"""
     path = getattr(self, "digest_file", None)
     if path is None:
         return
+    if not force:
+        last = float(getattr(self, "_digest_saved_at", 0.0) or 0.0)
+        if time.monotonic() - last < _DIGEST_SAVE_MIN_INTERVAL:
+            self._digest_dirty = True
+            return
     pools = _digest_pools(self)
     data: dict = {"pools": {}}
     for key, pool in pools.items():
@@ -203,6 +213,8 @@ def _digest_save(self) -> None:
         }
     try:
         save_json(path, data)
+        self._digest_saved_at = time.monotonic()
+        self._digest_dirty = False
     except Exception as e:
         logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总池持久化失败（不影响本次入池）：{e}")
 
@@ -278,7 +290,7 @@ def _digest_clear(self) -> int:
     pools = _digest_pools(self)
     n = _digest_total_count(self)
     pools.clear()
-    _digest_save(self)
+    _digest_save(self, force=True)
     _digest_wake_event(self).set()
     return n
 
@@ -316,6 +328,9 @@ async def _digest_worker(self) -> None:
     一个池子同一时刻只允许一个 flush 在跑，避免同一批消息被并发发两遍。"""
     while True:
         try:
+            if getattr(self, "_digest_dirty", False):
+                # 入池时被节流掉的落盘，趁这一轮补上（写盘失败已在 _digest_save 里记日志）
+                _digest_save(self, force=True)
             now = time.time()
             dispatched = False
             next_due: float | None = None
@@ -379,7 +394,7 @@ async def _digest_flush(self, key: str) -> bool:
     items = [it for it in (pool.get("items") or ()) if isinstance(it, dict) and it.get("chain")]
     if not items:
         pools.pop(key, None)
-        _digest_save(self)
+        _digest_save(self, force=True)
         return True
     items.sort(key=lambda it: it.get("ts") or 0.0)
     target = str(pool.get("target") or "")
@@ -420,7 +435,7 @@ async def _digest_flush(self, key: str) -> bool:
             f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总有 {len(items) - len(sent)} 条消息发送失败，"
             f"已保留到下一轮重试 → {target}"
         )
-    _digest_save(self)
+    _digest_save(self, force=True)
     return ok
 
 

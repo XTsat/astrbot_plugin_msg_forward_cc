@@ -203,7 +203,7 @@
 | `pending.json` | 绑定码暂存 | 原子写入；绑定码一次性（pop 即删） |
 | `queue.json` | 发送队列持久化 | 入队消息同步落盘，重启/重载后 `_restore_persisted_queue` 恢复；条目记录 `rule_key`（稳定规则标识）与序列化链 |
 | `media/` | 队列媒体缓存 | 重启/重载不丢；按 `queue_media_retention_hours` 定期清理（每小时），重启时全清 |
-| `digest.json` | 定时汇总池持久化 | 入池消息同步落盘（`{"pools": {pool_key: {target, rule_key, due_at, interval_minutes, items}}}`），重启/重载后 `_digest_restore` 恢复；过期的池子保留原 `due_at`，worker 启动后立刻补发 |
+| `digest.json` | 定时汇总池持久化 | 入池消息落盘（`{"pools": {pool_key: {target, rule_key, due_at, interval_minutes, items}}}`），写入按 `_DIGEST_SAVE_MIN_INTERVAL`（2s）节流、由 worker 每轮补写，flush / 清空 / 恢复时强制落盘；重启/重载后 `_digest_restore` 恢复，过期的池子保留原 `due_at`，worker 启动后立刻补发 |
 
 > 本项目存储层是**单进程无锁简化**（见 2.6）：数据量小、单写者。若未来出现跨任务并发写同一文件，必须加 `asyncio.Lock`，并保持原子写入与 `encoding="utf-8"` + `ensure_ascii=False`。
 
