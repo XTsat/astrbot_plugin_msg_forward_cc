@@ -1,3 +1,6 @@
+import time
+from datetime import datetime, timedelta
+
 from astrbot.api import logger
 
 from ..domain.constants import (
@@ -456,6 +459,60 @@ def _digest_interval_for(self, rule: dict) -> int:
     if minutes <= 0:
         return 0
     return max(min(minutes, _DIGEST_MAX_MINUTES), _DIGEST_MIN_MINUTES)
+
+
+def _normalize_daily_at(value) -> str:
+    """把每日定点时刻归一化为 HH:MM；空 / off / 非法值一律返回空串（关闭）。"""
+    raw = str(value or "").strip()
+    if not raw or raw.lower() in ("off", "none", "inherit"):
+        return ""
+    parts = raw.replace("：", ":").split(":")
+    if len(parts) != 2:
+        return ""
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except (TypeError, ValueError):
+        return ""
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return ""
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _digest_daily_at_for(self, rule: dict) -> str:
+    """解析某条规则生效的每日定点汇总时刻（HH:MM），空串表示不用每日定点。
+
+    总开关 digest_enabled 关闭时一律返回空串；非法值忽略（按未设置处理），
+    规范化成两位 24 小时制（9:5 → 09:05）。与 digest_interval_minutes 同时设置时
+    由调用方决定优先级（汇总侧以每日定点为准）。"""
+    if not self._conf_bool("digest_enabled", True):
+        return ""
+    return _normalize_daily_at(rule.get("digest_daily_at"))
+
+
+def _digest_next_daily_ts(self, hhmm: str, now: float | None = None) -> float:
+    """返回下一次到达 HH:MM 的 wall-clock 时间戳（今天已过就顺延到明天）。
+
+    用本地时区换算；重启后由 port 的 due_at 直接比较，不依赖进程内定时器。"""
+    normalized = _normalize_daily_at(hhmm)
+    if not normalized:
+        return 0.0
+    hour, minute = (int(x) for x in normalized.split(":"))
+    current = datetime.fromtimestamp(time.time() if now is None else now)
+    target = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= current:
+        target += timedelta(days=1)
+    return target.timestamp()
+
+
+def _digest_also_send(self, rule: dict) -> bool:
+    """汇总期间是否照常转发（同一批消息既走普通流程、也进汇总池）。
+
+    规则值可能是 bool 或字符串（"false" / "0" / "off"），按布尔语义解析；
+    未设置或无法识别时返回 False（保持「汇总期间不单独转发」的默认行为）。"""
+    val = rule.get("digest_also_send", False)
+    if isinstance(val, str):
+        return val.strip().lower() not in ("false", "0", "off", "no", "")
+    return bool(val)
 
 
 def _digest_merge_min_count(self) -> int:

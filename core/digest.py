@@ -1,9 +1,10 @@
 """定时队列池（定时汇总）：把一段时间内收到的消息攒起来，按周期合并成一条聊天记录发出。
 
 与「发送队列」（`core/queue.py`，逐条限速）互补：队列关心「一条一条慢慢发」，
-定时汇总关心「攒一批一起发」。规则把 `digest_interval_minutes` 设成 > 0 后，这段时间
-内到达的消息不再立即转发、也不进队列，而是先落进按「规则 + 目标会话」归集的池子；
-周期到点时：
+定时汇总关心「攒一批一起发」。规则把 `digest_interval_minutes` 设成 > 0（按周期滚动）
+或 `digest_daily_at` 设成 `HH:MM`（每天固定在几点汇总，两者都设时以每日定点为准）后，
+这段时间内到达的消息不再立即转发、也不进队列，而是先落进按「规则 + 目标会话」归集的
+池子；到点时：
 
 - 池内条数 ≥ `digest_merge_min_count`（默认 2）→ 合并成一条合并转发（聊天记录）发出；
 - 条数更少 → 按原样逐条单独发（避免「两条消息也包一个记录」）；
@@ -101,12 +102,12 @@ def _digest_window_text(interval_minutes: int) -> str:
 
 
 def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: str = "",
-                         part: tuple[int, int] | None = None) -> str:
+                         part: tuple[int, int] | None = None, daily_at: str = "") -> str:
     """汇总头：周期 + 条数（+ 来源会话 / 规则名 / 分批序号）。
 
-    来源会话只在规则没隐藏来源头时列出——隐藏来源头是「不想让目标看到来源」，
-    汇总头里写来源等于绕过该开关。"""
-    window = _digest_window_text(interval_minutes)
+    `daily_at` 非空时按「每日 HH:MM」展示；来源会话只在规则没隐藏来源头时列出——
+    隐藏来源头是「不想让目标看到来源」，汇总头里写来源等于绕过该开关。"""
+    window = f"每日 {daily_at}" if daily_at else _digest_window_text(interval_minutes)
     head = f"📦 定时汇总 · {window} · {len(items)} 条消息"
     if part and part[1] > 1:
         head += f"（第 {part[0]}/{part[1]} 部分）"
@@ -128,14 +129,16 @@ def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: s
 def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
                     rule_key: str = "", rule_label: str = "", source_umo: str = "",
                     sender_name: str = "", sender_id: str = "",
-                    interval_minutes: int = 60, has_media: bool = False,
+                    interval_minutes: int = 60, daily_at: str = "",
+                    has_media: bool = False,
                     show_source: bool = True,
                     use_proxy: bool = False, proxy_url: str | None = None) -> bool:
     """把一条消息放进定时汇总池（不发送），到点由 worker 合并发出。
 
     入池前检查两级上限：全局 `queue_max_size`（与发送队列共用同一个总上限，
     用户只需管一个数）与单池硬上限 `_DIGEST_MAX_POOL_ITEMS`；任一达到即丢弃并记错误。
-    池子的第一轮发送时刻在首次入池时定下来（入池时刻 + 周期），之后每轮发完再顺延。"""
+    池子的第一轮发送时刻在首次入池时定下来：每日定点取「下一次到达 HH:MM」，
+    否则取「入池时刻 + 周期」；之后每轮发完再顺延。"""
     pools = _digest_pools(self)
     total = _digest_total_count(self)
     global_max = self._queue_global_max()
@@ -156,6 +159,7 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             # 单调时钟重启即失效，这里统一用 wall clock（epoch 秒），重启后仍能算到点
             "due_at": 0.0,
             "interval_minutes": max(int(interval_minutes or 0), 1),
+            "daily_at": daily_at,
         }
         pools[key] = pool
     items = pool.setdefault("items", [])
@@ -168,8 +172,12 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
     now = time.time()
     minutes = max(int(interval_minutes or 0), 1)
     pool["interval_minutes"] = minutes
+    pool["daily_at"] = daily_at
     if not pool.get("due_at"):
-        pool["due_at"] = now + minutes * 60
+        pool["due_at"] = (
+            self._digest_next_daily_ts(daily_at, now)
+            if daily_at else now + minutes * 60
+        )
     items.append({
         "uid": secrets.token_hex(8),
         "ts": now,
@@ -221,6 +229,7 @@ def _digest_save(self, *, force: bool = False) -> None:
             "target": pool.get("target", ""),
             "due_at": float(pool.get("due_at") or 0.0),
             "interval_minutes": max(int(pool.get("interval_minutes") or 0), 1),
+            "daily_at": str(pool.get("daily_at") or ""),
             "items": items,
         }
     try:
@@ -282,6 +291,7 @@ def _digest_restore(self) -> None:
             "target": target,
             "due_at": float(raw.get("due_at") or 0.0),
             "interval_minutes": max(int(raw.get("interval_minutes") or 0), 1),
+            "daily_at": str(raw.get("daily_at") or ""),
             "items": items,
         }
         restored += len(items)
@@ -319,6 +329,8 @@ def _digest_pool_lines(self) -> list:
             continue
         count = len(pool.get("items") or ())
         minutes = max(int(pool.get("interval_minutes") or 0), 1)
+        daily_at = str(pool.get("daily_at") or "")
+        schedule = f"每天 {daily_at}" if daily_at else f"每 {minutes} 分钟一轮"
         due = float(pool.get("due_at") or 0.0)
         wait = max(due - now, 0.0)
         if wait <= 0:
@@ -329,7 +341,7 @@ def _digest_pool_lines(self) -> list:
             wait_txt = f"{int(wait // 60)} 分钟后"
         label = pool.get("rule_label") or pool.get("rule_key") or "?"
         target = pool.get("target") or "?"
-        lines.append(f"  {label} → {target} | 攒 {count} 条 | 每 {minutes} 分钟一轮 | {wait_txt}")
+        lines.append(f"  {label} → {target} | 攒 {count} 条 | {schedule} | {wait_txt}")
     return lines
 
 
@@ -400,6 +412,8 @@ async def _digest_flush(self, key: str) -> bool:
 
     开启 `digest_preserve_forward` 时，本身是聊天记录的条目原样单独发、不塞进汇总
     记录，其余普通消息仍按门槛合并（记录套记录在部分协议端显示 / 展开都更差）。
+    每日定点池（`daily_at` 非空）本轮发完后把 `due_at` 顺延到下一次该时刻，
+    周期池则从发送时刻起再等一个周期。
     返回是否把本轮攒下的消息全部发出去（失败的消息留在池里，下一轮重试）。"""
     pools = _digest_pools(self)
     pool = pools.get(key)
@@ -413,6 +427,7 @@ async def _digest_flush(self, key: str) -> bool:
     items.sort(key=lambda it: it.get("ts") or 0.0)
     target = str(pool.get("target") or "")
     minutes = max(int(pool.get("interval_minutes") or 0), 1)
+    daily_at = str(pool.get("daily_at") or "")
     min_count = self._digest_merge_min_count()
     merge_supported = self._target_platform_type(target) in _NODES_TARGET_PLATFORMS
     sent: set[str] = set()
@@ -435,7 +450,7 @@ async def _digest_flush(self, key: str) -> bool:
     if merge_items and merge_supported and len(merge_items) >= min_count:
         merged = await _digest_send_merged(
             self, pool, merge_items, minutes,
-            rule_label=pool.get("rule_label", ""),
+            rule_label=pool.get("rule_label", ""), daily_at=daily_at,
         )
         sent |= merged
         rest = [it for it in merge_items if it.get("uid") not in merged]
@@ -457,7 +472,8 @@ async def _digest_flush(self, key: str) -> bool:
     remaining = [it for it in (pool.get("items") or ())
                  if isinstance(it, dict) and it.get("uid") not in sent]
     pool["items"] = remaining
-    pool["due_at"] = time.time() + minutes * 60
+    next_due = self._digest_next_daily_ts(daily_at) if daily_at else 0.0
+    pool["due_at"] = next_due or time.time() + minutes * 60
     if not remaining:
         pools.pop(key, None)
     if not ok:
@@ -470,7 +486,7 @@ async def _digest_flush(self, key: str) -> bool:
 
 
 async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: int,
-                              rule_label: str = "") -> set[str]:
+                              rule_label: str = "", daily_at: str = "") -> set[str]:
     """把一批消息合并成合并转发（聊天记录）发出去，返回成功发出的消息 uid 集合。
 
     节点数超过 `_DIGEST_MAX_NODES` 时拆成多条记录依次发（协议端对单条记录条数有限制），
@@ -500,7 +516,7 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
             continue
         summary = _digest_summary_text(
             self, chunk, interval_minutes, rule_label=rule_label,
-            part=(index, total) if total > 1 else None,
+            part=(index, total) if total > 1 else None, daily_at=daily_at,
         )
         if not await _digest_send_chain(
             self, target, [Plain(text=summary)],

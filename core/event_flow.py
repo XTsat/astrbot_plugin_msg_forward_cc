@@ -97,9 +97,25 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
             queue_interval = self._queue_interval_for(rule)
             if queue_interval > 0 and not self._conf_get("queue_enabled", True):
                 queue_interval = 0
-            # 定时汇总间隔（分钟）：> 0 时消息先进汇总池，周期到点再合并成一条记录发出
+            # 定时汇总：周期（分钟）> 0 按滚动周期汇总；每日定点（HH:MM）按每天固定时刻
+            # 汇总；两者都设时以每日定点为准（周期被忽略）。命中后消息先进汇总池。
             digest_minutes = self._digest_interval_for(rule)
-            if digest_minutes > 0 and (queue_interval > 0 or cooldown_sec > 0):
+            digest_daily_at = self._digest_daily_at_for(rule)
+            digest_active = digest_minutes > 0 or bool(digest_daily_at)
+            # 汇总同时照常转发：同一批消息照常走普通流程，另外再攒一份进汇总池
+            digest_also_send = digest_active and self._digest_also_send(rule)
+            if digest_minutes > 0 and digest_daily_at:
+                bump = getattr(self, "_digest_daily_warned", None)
+                if bump is None:
+                    bump = self._digest_daily_warned = set()
+                if rule_key not in bump:
+                    bump.add(rule_key)
+                    logger.warning(
+                        f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 #{rid}（{self._rule_name(rule)}）"
+                        f"同时设置了定时汇总周期 ⏱{digest_minutes} 分钟 与每日定点 📅{digest_daily_at}："
+                        f"以每日定点为准，周期被忽略（/mf digest set {rid} 0 可关掉周期）"
+                    )
+            if digest_active and not digest_also_send and (queue_interval > 0 or cooldown_sec > 0):
                 warned = getattr(self, "_digest_warned", None)
                 if warned is None:
                     warned = self._digest_warned = set()
@@ -110,9 +126,10 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         skipped.append(f"队列间隔 ⏳{queue_interval}s")
                     if cooldown_sec > 0:
                         skipped.append(f"冷却 ❄{cooldown_sec}s")
+                    mode = f"每日 📅{digest_daily_at}" if digest_daily_at else f"⏱{digest_minutes} 分钟"
                     logger.warning(
                         f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 #{rid}（{self._rule_name(rule)}）"
-                        f"同时设置了定时汇总 ⏱{digest_minutes} 分钟 与 {' / '.join(skipped)}："
+                        f"同时设置了定时汇总（{mode}）与 {' / '.join(skipped)}："
                         f"定时汇总优先，{'、'.join(skipped)}被跳过（汇总本身按时限流）。"
                         f"如只想逐条发送请关闭定时汇总（/mf digest set {rid} 0）"
                     )
@@ -196,17 +213,19 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                 )
                 # 队列模式不在这里发：把协议端实例与源消息 ID 记进队列条目，
                 # 由 worker 到点后先试原生转发、失败再回退重建（记录可能已撤回）
-                # 定时汇总模式下不记原生转发信息：汇总出来的是重建的合并记录，
-                # 协议端逐条搬运和「合并成一条记录」是两条互斥的路
+                # 定时汇总模式下默认不记原生转发信息：汇总出来的是重建的合并记录，
+                # 协议端逐条搬运和「合并成一条记录」是两条互斥的路；开启 digest_also_send
+                # 时普通流程照常走，原生信息对普通那条仍然有效
                 queue_native_info = (
                     {
                         "platform_id": str(event.get_platform_id() or ""),
                         "message_id": _native_forward_message_id(event),
                     }
-                    if native_ready and queue_interval > 0 and digest_minutes <= 0
+                    if native_ready and queue_interval > 0
+                    and (digest_also_send or not digest_active)
                     else None
                 )
-                if native_ready and queue_interval <= 0 and digest_minutes <= 0:
+                if native_ready and queue_interval <= 0 and (digest_also_send or not digest_active):
                     if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):
                         continue
                     header_ok = True
@@ -252,11 +271,13 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                 target_header = "" if header_sent else header_text
                 new_chain = base_chain if not target_header else [Plain(text=target_header)] + base_chain
 
-                # 定时汇总模式：消息先攒进池子，周期到点再合并成一条聊天记录发出。
-                # 不立即发、不进队列、不占冷却（汇总本身就在按时限流）。
+                # 定时汇总模式：消息先攒进池子，到点再合并成一条聊天记录发出。
+                # 默认不立即发、不进队列、不占冷却（汇总本身就在按时限流）；
+                # digest_also_send 开启时入池后继续走普通流程（两处都发）。
                 # 媒体按 queue_localize_media 策略预算本地化：消息要在池子里等一个周期，
                 # 源端临时文件与短效 URL 那时基本都失效了。
-                if digest_minutes > 0:
+                digest_chain = None
+                if digest_active:
                     digest_chain = base_chain
                     if self._queue_localize_mode() != "off":
                         try:
@@ -274,12 +295,13 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         source_umo=source_umo,
                         sender_name=str(event.get_sender_name() or ""),
                         sender_id=str(event.get_sender_id() or ""),
-                        interval_minutes=digest_minutes,
+                        interval_minutes=digest_minutes, daily_at=digest_daily_at,
                         has_media=await _has_media(),
                         show_source=not bool(rule.get("hide_header", self._conf_get("default_hide_header", False))),
                         use_proxy=use_proxy, proxy_url=proxy_url,
                     )
-                    continue
+                    if not digest_also_send:
+                        continue
 
                 # 队列模式：按 queue_localize_media 策略决定入队前是否本地化媒体，
                 # 再交给后台 worker 按间隔依次转发
@@ -287,15 +309,19 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     # 原生转发条目成功时根本用不到这份重建链（worker 先让协议端搬），
                     # 记录里几十张图在入队前白下载一遍还拖慢同群后续消息；auto/off
                     # 下直接复用源端链，真回退时再走发送侧的注册 / 重下 / 占位兜底。
-                    localize_mode = self._queue_localize_mode()
-                    if localize_mode == "off" or (
-                        localize_mode == "auto" and queue_native_info
-                    ):
-                        queue_chain = base_chain
+                    if digest_chain is not None:
+                        # 汇总侧已按同一策略本地化过；共存模式下直接复用，避免媒体下载两遍
+                        queue_chain = digest_chain
                     else:
-                        queue_chain = await _prepare_chain_for_queue(
-                            base_chain, use_proxy=use_proxy, proxy_url=proxy_url,
-                        )
+                        localize_mode = self._queue_localize_mode()
+                        if localize_mode == "off" or (
+                            localize_mode == "auto" and queue_native_info
+                        ):
+                            queue_chain = base_chain
+                        else:
+                            queue_chain = await _prepare_chain_for_queue(
+                                base_chain, use_proxy=use_proxy, proxy_url=proxy_url,
+                            )
                     # 队列条目若带原生转发信息，备一份「卡片已还原」的链：worker
                     # 到点后发现记录含卡片、回退重建时直接换用，避免发出 `[XML消息]`
                     card_rebuilt = None

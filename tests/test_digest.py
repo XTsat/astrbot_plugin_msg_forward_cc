@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime
 
 import pytest
 
@@ -75,6 +76,30 @@ class TestConfig:
         p = make_plugin({"queue": {"digest_preserve_forward": True}})
         assert p._digest_preserve_forward() is True
 
+    def test_daily_at_normalized(self):
+        assert make_plugin({})._digest_daily_at_for(make_rule(digest_daily_at="23:00")) == "23:00"
+        assert make_plugin({})._digest_daily_at_for(make_rule(digest_daily_at="9:5")) == "09:05"
+        for bad in ("", "24:00", "23:60", "abc", "23"):
+            assert make_plugin({})._digest_daily_at_for(make_rule(digest_daily_at=bad)) == ""
+
+    def test_daily_at_respects_master_switch(self):
+        p = make_plugin({"queue": {"digest_enabled": False}})
+        assert p._digest_daily_at_for(make_rule(digest_daily_at="23:00")) == ""
+
+    def test_next_daily_ts_today_or_tomorrow(self):
+        p = make_plugin({})
+        now = datetime(2026, 12, 3, 12, 0, 0).timestamp()
+        same_day = p._digest_next_daily_ts("23:00", now)
+        assert datetime.fromtimestamp(same_day).strftime("%Y-%m-%d %H:%M") == "2026-12-03 23:00"
+        next_day = p._digest_next_daily_ts("09:00", now)
+        assert datetime.fromtimestamp(next_day).strftime("%Y-%m-%d %H:%M") == "2026-12-04 09:00"
+        assert p._digest_next_daily_ts("bad", now) == 0.0
+
+    def test_also_send_parsing(self):
+        assert make_plugin({})._digest_also_send(make_rule()) is False
+        assert make_plugin({})._digest_also_send(make_rule(digest_also_send=True)) is True
+        assert make_plugin({})._digest_also_send(make_rule(digest_also_send="false")) is False
+
     def test_merge_min_count(self):
         assert make_plugin({})._digest_merge_min_count() == 2
         assert make_plugin({"queue": {"digest_merge_min_count": 5}})._digest_merge_min_count() == 5
@@ -103,6 +128,17 @@ class TestEnqueue:
         p._digest_enqueue(TARGET, [Plain(text="b")], "", rule_key="rk", interval_minutes=60)
         assert _pool(p)["due_at"] == due
         assert len(_pool(p)["items"]) == 2
+
+    def test_daily_pool_due_at_is_next_clock_time(self):
+        p = make_plugin({})
+        ok = p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
+                               interval_minutes=0, daily_at="23:59")
+        assert ok is True
+        pool = _pool(p)
+        assert pool["daily_at"] == "23:59"
+        due = datetime.fromtimestamp(pool["due_at"])
+        assert due.strftime("%H:%M") == "23:59"
+        assert pool["due_at"] > time.time()
 
     def test_pools_are_split_by_target(self):
         p = make_plugin({})
@@ -323,6 +359,50 @@ class TestFlush:
         assert len(headers) == 1, "记录重试时来源头不能再发一遍"
         assert isinstance(_chain_of(p.context.sent[-1][1])[0], _ForwardNodes)
 
+    async def test_daily_flush_uses_daily_header_and_reschedules(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx()
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
+                          interval_minutes=0, daily_at="23:59")
+        key = next(iter(p._digest_pool_store))
+        p._digest_pool_store[key]["due_at"] = time.time() - 1
+        assert await p._digest_flush(key) is True
+
+        summary = "\n".join(_chain_texts(p.context.sent[0][1]))
+        assert "每日 23:59" in summary, "每日定点池的汇总头按每天几点展示"
+        assert p._digest_total_count() == 0
+
+        p._digest_enqueue(TARGET, [Plain(text="b")], "", rule_key="rk",
+                          interval_minutes=0, daily_at="23:59")
+        pool = _pool(p)
+        assert datetime.fromtimestamp(pool["due_at"]).strftime("%H:%M") == "23:59"
+        assert pool["due_at"] > time.time(), "发完一轮后顺延到下一次该时刻"
+
+    async def test_daily_flush_reschedules_when_send_fails(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx(fail_first=10)
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
+                          interval_minutes=0, daily_at="23:59")
+        key = next(iter(p._digest_pool_store))
+        p._digest_pool_store[key]["due_at"] = time.time() - 1
+        assert await p._digest_flush(key) is False
+
+        pool = _pool(p)
+        assert pool["items"], "失败的消息留在池里等下轮"
+        assert datetime.fromtimestamp(pool["due_at"]).strftime("%H:%M") == "23:59"
+        assert pool["due_at"] > time.time(), "每日定点池失败后同样顺延到下一次该时刻"
+
+    async def test_daily_pool_survives_restore(self, tmp_path):
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
+                          interval_minutes=0, daily_at="07:30")
+        restored = make_plugin({})
+        restored.digest_file = p.digest_file
+        restored._digest_restore()
+        pool = next(iter(restored._digest_pool_store.values()))
+        assert pool["daily_at"] == "07:30"
+
     async def test_below_threshold_sends_individually(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 3}})
         p.context = FakeCtx()
@@ -474,6 +554,35 @@ class TestForwardMessageWiring:
         await p.forward_message(FakeEvent([Plain(text="攒着")]))
         assert p._digest_total_count() == 1
         assert p._queue_total_size() == 0, "定时汇总优先，队列不应再收这条消息"
+
+    async def test_daily_at_beats_interval_period(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_interval_minutes=30, digest_daily_at="23:00")],
+            "queue": {"digest_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="攒着")]))
+        pool = next(iter(p._digest_pool_store.values()))
+        assert pool["daily_at"] == "23:00"
+        assert p.context.sent == [], "每日定点汇总期间不立即发送"
+
+    async def test_also_send_forwards_and_pools(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00", digest_also_send=True)],
+            "queue": {"digest_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="照常发")]))
+        assert len(p.context.sent) == 1, "开启共存后消息照常立即转发"
+        assert p._digest_total_count() == 1, "同时仍攒一份进汇总池"
+
+    async def test_also_send_coexists_with_queue(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00", digest_also_send=True,
+                                queue_interval_seconds=5)],
+            "queue": {"digest_enabled": True, "queue_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="排队也汇总")]))
+        assert p._queue_total_size() == 1, "普通流程仍按队列间隔入队"
+        assert p._digest_total_count() == 1, "同时攒一份进汇总池"
 
     async def test_master_switch_off_sends_immediately(self):
         p = make_plugin({

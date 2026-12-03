@@ -220,6 +220,8 @@ class MsgForward(star.Star):
             "│   ├── digest interval <分钟>: 设置全局默认汇总周期（0=关闭）\n"
             "│   ├── digest set <编号> <分钟>: 设置某条规则汇总周期（0=关闭该规则）\n"
             "│   ├── digest set <编号> inherit: 重置为继承全局默认\n"
+            "│   ├── digest at <编号> <HH:MM>: 每天几点汇总一次（off=关闭，优先于周期）\n"
+            "│   ├── digest also <编号> <on|off>: 汇总的同时是否照常转发（默认关）\n"
             "│   ├── digest min <条数>: 少于该条数就不合并，逐条单独发（1=总是合并）\n"
             "│   ├── digest flush: 立即把攒下的消息发出去（不等周期到点）\n"
             "│   └── digest clear: 丢弃攒下还没发的消息\n"
@@ -238,10 +240,11 @@ class MsgForward(star.Star):
             "│   └── queue pause / queue resume: 暂停/恢复队列消费\n"
             "└── help: 显示此帮助\n\n"
             "冷却：转发一次后在该时间内不会再次转发，避免刷屏。\n"
-            "定时汇总：规则设置 digest_interval_minutes > 0 时，周期内到达的消息先攒着不发，\n"
-            "到点把攒下的合并成一条聊天记录（合并转发）发出；攒下的条数少于「合并门槛」\n"
-            "（digest min）时改为逐条单独发；目标平台不支持合并转发时同样逐条发。\n"
-            "汇总优先于队列间隔与冷却（汇总本身就在按时限流）。\n"
+            "定时汇总：规则设置 digest_interval_minutes > 0（按周期）或 digest_daily_at\n"
+            "（每天 HH:MM，优先于周期）时，这段时间的消息先攒着不发，到点把攒下的合并成\n"
+            "一条聊天记录（合并转发）发出；可用 /mf digest also 让消息照常转发、汇总再发一遍。\n"
+            "攒下的条数少于「合并门槛」（digest min）时改为逐条单独发；目标平台不支持合并\n"
+            "转发时同样逐条发。汇总优先于队列间隔与冷却（汇总本身就在按时限流）。\n"
             "队列：规则设置 queue_interval_seconds > 0 时进入队列，\n"
             "每隔该秒数转发一条；queue_max_size 控制该规则队列长度，\n"
             "达上限后新消息丢弃（总上限同理）。\n"
@@ -1157,12 +1160,16 @@ class MsgForward(star.Star):
         lines.extend(self._digest_pool_lines())
         lines.append(
             "\n说明：周期内到达的消息先攒着不发送，到点把攒下的合并成一条聊天记录发出；"
+            "规则可设「周期分钟」或「每天 HH:MM」二选一（同时设置以每日定点为准）；"
             "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发；"
-            "开启「保留原有聊天记录」（配置 digest_preserve_forward）后，聊天记录原样单独发。"
+            "开启「保留原有聊天记录」（配置 digest_preserve_forward）后，聊天记录原样单独发；"
+            "开启「汇总同时照常转发」（/mf digest also）后消息会正常转发、汇总到点再发一遍。"
         )
         lines.append(
             "用法：/mf digest interval <分钟> 设全局默认；"
-            "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）"
+            "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）；"
+            "/mf digest at <编号> <HH:MM|off> 设每天几点汇总；"
+            "/mf digest also <编号> <on|off> 汇总同时是否照常转发"
         )
         yield event.plain_result("\n".join(lines))
 
@@ -1200,6 +1207,88 @@ class MsgForward(star.Star):
         self.config.save_config()
         desc = f"⏱{val} 分钟" if val > 0 else "关闭"
         yield event.plain_result(f"✅ 全局默认汇总周期已设为 {desc}")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("at")
+    async def cmd_digest_at(self, event: AstrMessageEvent, rid: str = "", time_text: str = ""):
+        """设置某条规则的每日定点汇总时刻（HH:MM），off=关闭"""
+        if not rid:
+            yield event.plain_result(
+                "用法：/mf digest at <编号> <HH:MM|off>\n"
+                "例：/mf digest at 1 23:00 —— 这条规则每天 23:00 把攒下的消息汇总一次\n"
+                "与汇总周期同时设置时以每日定点为准。"
+            )
+            return
+        rules, idx, rule = self._get_rule(rid)
+        if rule is None:
+            yield event.plain_result(f"❌ 规则 #{rid} 不存在")
+            return
+        arg = (time_text or "").strip()
+        if not arg:
+            cur = self._digest_daily_at_for(rule)
+            yield event.plain_result(
+                f"📋 规则 #{rid}（{self._rule_name(rule)}）每日定点："
+                f"{'📅每天 ' + cur if cur else '关闭'}\n"
+                f"用法：/mf digest at {rid} <HH:MM|off>"
+            )
+            return
+        if arg.lower() in ("off", "0", "none"):
+            rules[idx].pop("digest_daily_at", None)
+            self.config["rules"] = rules
+            self.config.save_config()
+            yield event.plain_result(
+                f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）每日定点汇总已关闭"
+            )
+            return
+        norm = _config._normalize_daily_at(arg)
+        if not norm:
+            yield event.plain_result(
+                f"❌ 时刻格式不对：{arg}，请用 24 小时制 HH:MM（如 23:00 / 08:30），off=关闭"
+            )
+            return
+        rules[idx]["digest_daily_at"] = norm
+        self.config["rules"] = rules
+        self.config.save_config()
+        yield event.plain_result(
+            f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）每日定点已设为 📅每天 {norm}\n"
+            f"  到点把攒下的消息合并发一次（与汇总周期同时设置时以本项为准）"
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("also")
+    async def cmd_digest_also(self, event: AstrMessageEvent, rid: str = "", state: str = ""):
+        """设置某条规则：汇总的同时是否照常转发（on/off）"""
+        if not rid:
+            yield event.plain_result(
+                "用法：/mf digest also <编号> <on|off>\n"
+                "开=消息照常立即/按队列转发，同时再攒一份到汇总池，到点再合并发一遍；\n"
+                "关（默认）=汇总期间不单独转发。"
+            )
+            return
+        rules, idx, rule = self._get_rule(rid)
+        if rule is None:
+            yield event.plain_result(f"❌ 规则 #{rid} 不存在")
+            return
+        arg = (state or "").strip().lower()
+        if not arg:
+            cur = self._digest_also_send(rule)
+            yield event.plain_result(
+                f"📋 规则 #{rid}（{self._rule_name(rule)}）汇总同时照常转发："
+                f"{'🟢 开启' if cur else '⛔ 关闭'}\n"
+                f"用法：/mf digest also {rid} <on|off>"
+            )
+            return
+        if arg not in ("on", "off", "true", "false", "1", "0"):
+            yield event.plain_result(f"❌ 用法：/mf digest also {rid} <on|off>")
+            return
+        enabled = arg in ("on", "true", "1")
+        rules[idx]["digest_also_send"] = enabled
+        self.config["rules"] = rules
+        self.config.save_config()
+        yield event.plain_result(
+            f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）汇总同时照常转发已"
+            f"{'开启 🟢（消息会正常转发，汇总记录到点再发一遍）' if enabled else '关闭 ⛔（汇总期间不单独转发）'}"
+        )
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @digest.command("min")
@@ -1580,6 +1669,15 @@ class MsgForward(star.Star):
 
     def _digest_preserve_forward(self) -> bool:
         return _config._digest_preserve_forward(self)
+
+    def _digest_daily_at_for(self, rule: dict) -> str:
+        return _config._digest_daily_at_for(self, rule)
+
+    def _digest_next_daily_ts(self, hhmm: str, now: float | None = None) -> float:
+        return _config._digest_next_daily_ts(self, hhmm, now)
+
+    def _digest_also_send(self, rule: dict) -> bool:
+        return _config._digest_also_send(self, rule)
 
     def _digest_enqueue(self, target: str, chain: list, header_text: str, **kwargs) -> bool:
         return _digest._digest_enqueue(self, target, chain, header_text, **kwargs)
