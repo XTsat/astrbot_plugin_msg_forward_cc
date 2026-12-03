@@ -185,6 +185,35 @@
             "hint": "仅本规则生效：周期内到达的消息先攒着，到点合并成一条聊天记录发出；0=关闭该规则的定时汇总；不填继承全局。",
             "default": 0
           },
+          "digest_content_types": {
+            "description": "哪些内容类型进汇总池",
+            "type": "list",
+            "hint": "仅本规则生效。留空=规则转发的内容全部进池（默认）；勾选后只有勾中的类型进池，其余类型照常立即/按队列发出（例：只勾「文字」「图片」，聊天记录就直接发出去、不攒到汇总里）。可选项与「转发的内容类型」一致。",
+            "default": [],
+            "render_type": "checkbox",
+            "options": [
+              "plain",
+              "command",
+              "image",
+              "face",
+              "record",
+              "video",
+              "file",
+              "at",
+              "other"
+            ],
+            "labels": [
+              "文字",
+              "指令",
+              "图片",
+              "表情",
+              "语音",
+              "视频",
+              "文件",
+              "@提及",
+              "其他"
+            ]
+          },
           "digest_daily_at": {
             "description": "每日定点汇总时刻（HH:MM）",
             "type": "string",

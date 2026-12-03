@@ -53,6 +53,7 @@
 | `mf digest set <编号> inherit` | 管理员 | 重置为继承全局默认 |
 | `mf digest at <编号> <HH:MM>` | 管理员 | 设置该规则每天几点汇总一次（`off`=关闭；与周期同时设置时以每日定点为准） |
 | `mf digest also <编号> <on\|off>` | 管理员 | 汇总的同时是否照常转发（on=消息正常转发、汇总到点再发一遍；默认关） |
+| `mf digest types <编号> <类型...>` | 管理员 | 设置哪些内容类型进汇总池（其余类型照常直接发出；`all`/`inherit`=全部进池） |
 | `mf digest min <条数>` | 管理员 | 合并门槛：少于该条数不合并、逐条单独发（1=总是合并） |
 | `mf digest flush` | 管理员 | 立即发送各汇总池攒下的消息（不等周期到点） |
 | `mf digest clear` | 管理员 | 丢弃攒下还没发的消息 |
@@ -90,7 +91,7 @@
 逐规则流程：
 1. 跳过 `enabled=false` 规则；`_should_forward(event, rule)` 过滤检查（关键词 / 正则，规则级优先，inherit 继承全局）；`_should_forward_by_sender(event, rule)` 用户黑白名单检查（按发送者，见 6.6）；指令消息不走这里，由下一步的内容类型判定
 2. 内容类型筛选 `_content_types_for` + `_filter_chain_by_types(..., is_command)`（事件级 `_command_name(event)` 识别一次，指令消息整体按 `command` 类型判定）；过滤后为空则跳过（不转发、不占冷却）——指令消息默认就死在这一步
-3. 定时汇总分支：规则 `digest_interval_minutes`（缺键继承 `default_digest_interval_minutes`）> 0 或 `digest_daily_at` 为 `HH:MM`（每日定点，总开关 `digest_enabled` 开启）时消息**默认既不立即发也不进队列**，而是入池 `_digest_enqueue`（**先于冷却检查与原生转发快路径**），按「规则 + 目标会话」分池攒着；到点由 `_digest_worker` 取池发送。两者同时设置时以每日定点为准；规则开启 `digest_also_send` 时入池后**继续走普通流程**（同一批消息既正常转发、也参与汇总）。池内条数 ≥ `digest_merge_min_count`（默认 2）时合并成**一条**合并转发（`_ForwardNodes`，节点发送者取入池时的昵称 / UID，非数字 UID 填 0）发出，少于门槛或目标平台不支持 `Nodes` 时改为逐条单独发。入池前媒体按 `queue_localize_media` 预算本地化（消息要在池里等一个周期，源端临时文件届时已失效）；两级上限沿用全局 `queue_max_size`（与队列共用一个总上限）与单池硬上限 `_DIGEST_MAX_POOL_ITEMS`。定时汇总优先于队列间隔与冷却，同时设置时按 `_digest_warned`（rule_key 去重）告警一次
+3. 定时汇总分支：规则 `digest_interval_minutes`（缺键继承 `default_digest_interval_minutes`）> 0 或 `digest_daily_at` 为 `HH:MM`（每日定点，总开关 `digest_enabled` 开启）时消息**默认既不立即发也不进队列**，而是入池 `_digest_enqueue`（**先于冷却检查与原生转发快路径**），按「规则 + 目标会话」分池攒着；到点由 `_digest_worker` 取池发送。两者同时设置时以每日定点为准；规则开启 `digest_also_send` 时入池后**继续走普通流程**（同一批消息既正常转发、也参与汇总）。规则配置 `digest_content_types` 时只有勾中的类型入池：入池链按同一套类型判定裁剪（`_digest_chain_for_types`），裁完为空则该条消息不进池、直接走普通流程，其余内容照常立即 / 按队列发出。池内条数 ≥ `digest_merge_min_count`（默认 2）时合并成**一条**合并转发（`_ForwardNodes`，节点发送者取入池时的昵称 / UID，非数字 UID 填 0）发出，少于门槛或目标平台不支持 `Nodes` 时改为逐条单独发。入池前媒体按 `queue_localize_media` 预算本地化（消息要在池里等一个周期，源端临时文件届时已失效）；两级上限沿用全局 `queue_max_size`（与队列共用一个总上限）与单池硬上限 `_DIGEST_MAX_POOL_ITEMS`。定时汇总优先于队列间隔与冷却，同时设置时按 `_digest_warned`（rule_key 去重）告警一次
 4. 队列分支：`queue_interval > 0` 且 `queue_enabled` 时消息不直接发送而是入队 `_enqueue_send`（**先于冷却检查**），由后台 worker 按间隔依次发送；入队前两级上限检查——先全局 `queue_max_size`（总上限），再规则级 `queue_max_size`，任一达到即丢弃并记录 error 日志。入队前的媒体本地化按 `queue_localize_media` 策略（`_queue_localize_mode`）：auto 下命中原生转发的记录跳过本地化（worker 成功时用不到重建链），其余只拷贝可能失效的媒体；always 全部本地化；off 完全不本地化
 5. 冷却检查 `_cooldown_for(rule)`：规则显式值优先（0=关闭本规则冷却），未设置时继承 `default_cooldown_seconds`；冷却期间跳过（冷却表纯内存，key = `source_umo|target_umo`）
 6. 主链：默认透传 `sanitized_chain`（媒体交给目标端自行下载）；`download_media_before_send` 开启时先 `_prepare_chain_for_forward` 本地化

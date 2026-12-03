@@ -222,6 +222,7 @@ class MsgForward(star.Star):
             "│   ├── digest set <编号> inherit: 重置为继承全局默认\n"
             "│   ├── digest at <编号> <HH:MM>: 每天几点汇总一次（off=关闭，优先于周期）\n"
             "│   ├── digest also <编号> <on|off>: 汇总的同时是否照常转发（默认关）\n"
+            "│   ├── digest types <编号> <类型...|all>: 哪些内容类型进汇总池（其余直接发）\n"
             "│   ├── digest min <条数>: 少于该条数就不合并，逐条单独发（1=总是合并）\n"
             "│   ├── digest flush: 立即把攒下的消息发出去（不等周期到点）\n"
             "│   └── digest clear: 丢弃攒下还没发的消息\n"
@@ -1169,7 +1170,8 @@ class MsgForward(star.Star):
             "用法：/mf digest interval <分钟> 设全局默认；"
             "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）；"
             "/mf digest at <编号> <HH:MM|off> 设每天几点汇总；"
-            "/mf digest also <编号> <on|off> 汇总同时是否照常转发"
+            "/mf digest also <编号> <on|off> 汇总同时是否照常转发；"
+            "/mf digest types <编号> <类型...|all> 设哪些类型进池（其余直接发）"
         )
         yield event.plain_result("\n".join(lines))
 
@@ -1288,6 +1290,69 @@ class MsgForward(star.Star):
         yield event.plain_result(
             f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）汇总同时照常转发已"
             f"{'开启 🟢（消息会正常转发，汇总记录到点再发一遍）' if enabled else '关闭 ⛔（汇总期间不单独转发）'}"
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("types")
+    async def cmd_digest_types(self, event: AstrMessageEvent, args: str = ""):
+        """设置某条规则里哪些内容类型进汇总池（其余类型照常直接发出）"""
+        args = (args or "").strip()
+        if not args or args.lower() == "list":
+            rules = self.config.get("rules", [])
+            lines = [
+                "📦 进汇总池的内容类型（留空=规则转发的内容全部进池）：",
+            ]
+            has = False
+            for idx, r in enumerate(rules, start=1):
+                keys = self._rule_content_types_raw({"content_types": r.get("digest_content_types")})
+                if not keys:
+                    continue
+                has = True
+                lines.append(f"  #{idx} | {self._rule_name(r)} | {self._content_types_text(keys)}")
+            if not has:
+                lines.append("（所有规则都是「全部进池」）")
+            lines.append(
+                "用法：/mf digest types <编号> <类型...>（如 /mf digest types 1 文字 图片）\n"
+                "      /mf digest types <编号> all（全部进池）\n"
+                "      /mf digest types <编号> inherit（同 all，重置为默认）\n"
+                "类型与 /mf content list 一致：plain/command/image/face/record/video/file/at/other"
+            )
+            yield event.plain_result("\n".join(lines))
+            return
+
+        parts = args.split()
+        rid = parts[0]
+        rules, idx, rule = self._get_rule(rid)
+        if rule is None:
+            yield event.plain_result(f"❌ 规则 #{rid} 不存在")
+            return
+        if len(parts) == 1:
+            keys = self._rule_content_types_raw({"content_types": rule.get("digest_content_types")})
+            yield event.plain_result(
+                f"📋 规则 #{rid}（{self._rule_name(rule)}）进池类型："
+                f"{self._content_types_text(keys) if keys else '全部（规则转发的内容都进池）'}\n"
+                f"用法：/mf digest types {rid} <类型...|all|inherit>"
+            )
+            return
+        arg = parts[1].strip().lower()
+        if arg == "inherit" or arg == "all":
+            rule.pop("digest_content_types", None)
+            self.config["rules"] = rules
+            self.config.save_config()
+            yield event.plain_result(
+                f"✅ 规则 #{rid}（{self._rule_name(rule)}）进池类型已重置为「全部进池」"
+            )
+            return
+        types, err = self._parse_content_type_args(parts[1:])
+        if types is None:
+            yield event.plain_result(err)
+            return
+        rule["digest_content_types"] = [k for k in CONTENT_TYPES if k in types]
+        self.config["rules"] = rules
+        self.config.save_config()
+        yield event.plain_result(
+            f"✅ 规则 #{rid}（{self._rule_name(rule)}）进池类型已设为：{self._content_types_text(types)}\n"
+            f"  只有这些类型会攒进汇总池，其余类型照常立即 / 按队列发出"
         )
 
     @filter.permission_type(filter.PermissionType.ADMIN)

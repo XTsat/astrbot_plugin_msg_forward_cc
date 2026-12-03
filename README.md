@@ -126,9 +126,12 @@
 | `mf digest set <编号> inherit` | 重置为继承全局默认 |
 | `mf digest at <编号> <HH:MM>` | 设置该规则每天几点汇总一次（如 23:00；`off`=关闭，优先于周期） |
 | `mf digest also <编号> <on\|off>` | 汇总的同时是否照常转发（on=消息正常发、汇总到点再发一遍；默认关） |
+| `mf digest types <编号> <类型...>` | 设置该规则哪些内容类型进汇总池（如 `文字 图片`）；其余类型照常直接发出，`all`=全部进池 |
 | `mf digest min <条数>` | 设置合并门槛：少于该条数就不合并、逐条单独发（1=总是合并） |
 | `mf digest flush` | 立即把攒下的消息发出去（不等周期到点） |
 | `mf digest clear` | 丢弃攒下还没发的消息 |
+
+> 只想让文字、图片这类内容进汇总、聊天记录直接发出去时，用 `mf digest types <编号> 文字 图片`：勾中的类型攒进池，其余类型照常立即 / 按队列发出。
 
 > 汇总优先于队列间隔与冷却（汇总本身就在按时限流）。规则进入汇总模式后，媒体会在入池时就本地化，避免攒到一个周期后源文件已被清理。到点合并时先发一条汇总提示、再发聊天记录，共两条消息。开启「保留原有聊天记录」后，聊天记录会原样单独发，只有普通消息才合并。规则默认只选一种节奏：周期分钟或每天定点（同时设置以每日定点为准）；想让消息照常转发、汇总到点再发一遍，用 `mf digest also` 或多目标规则。
 
@@ -283,7 +286,7 @@ case OB11MessageDataType.Node: {
 </details>
 
 <details>
-<summary>规则字段（20 项）</summary>
+<summary>规则字段（21 项）</summary>
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
@@ -301,6 +304,7 @@ case OB11MessageDataType.Node: {
 | `queue_max_size` | int | 规则级积压上限，0 或不填=不限制 |
 | `digest_interval_minutes` | int | 定时汇总周期（分钟），0=关闭该规则汇总；不填=继承全局 |
 | `digest_daily_at` | string | 每日定点汇总时刻 `HH:MM`（如 `23:00`），空=不用；与周期同时设置时以本项为准 |
+| `digest_content_types` | list | 哪些内容类型进汇总池，空=规则转发的内容全部进池；勾选后只有这些类型进池，其余照常直接发出 |
 | `digest_also_send` | bool | 汇总的同时是否照常转发：on=正常转发 + 汇总到点再发一遍；默认关 |
 | `download_media_before_send` | string | `inherit` / `true` / `false` |
 | `content_types` | list | 转发的内容类型（含「指令」），空=继承全局 |

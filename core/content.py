@@ -68,6 +68,37 @@ def _filter_chain_by_types(chain, allowed: set, is_command: bool = False) -> lis
     return [comp for comp in chain if _comp_content_type(comp) in allowed]
 
 
+def _digest_types_for(rule: dict, allowed: set) -> set:
+    """解析某条规则里「哪些内容类型进汇总池」（规则字段 digest_content_types）。
+
+    未配置 / 空列表 = 全部选中类型都进池（保持旧行为）。配置了就取它与 allowed
+    的交集：既不会把规则本身不转发的内容塞进池子，也允许「只有文字和图片进池、
+    其余照常单独发」。返回空集合表示「这类消息不进池」，由调用方直接走普通流程。"""
+    raw = rule.get("digest_content_types")
+    if not raw:
+        return set(allowed)
+    if isinstance(raw, str):
+        raw = [x for x in raw.split(",") if x.strip()]
+    if not isinstance(raw, (list, tuple)):
+        return set(allowed)
+    keys = {_CONTENT_TYPE_ALIASES.get(str(x).strip().lower()) for x in raw} - {None}
+    if not keys:
+        return set(allowed)
+    return keys & set(allowed)
+
+
+def _digest_chain_for_types(chain, types: set, is_command: bool = False) -> list:
+    """按「进池类型」裁剪消息链，返回真正要攒进汇总池的内容。
+
+    与 `_filter_chain_by_types` 同一套类型判定，只是集合换成汇总池的那一份；
+    指令消息整条按 command 判定（没勾进池就返回空链）。"""
+    if not chain:
+        return chain
+    if is_command:
+        return list(chain) if "command" in types else []
+    return [comp for comp in chain if _comp_content_type(comp) in types]
+
+
 def _should_attach_header(rule: dict, allowed: set) -> bool:
     """判断是否前置文字形式的来源信息头。
 

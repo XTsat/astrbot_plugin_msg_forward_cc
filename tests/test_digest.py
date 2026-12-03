@@ -19,7 +19,7 @@ import pytest
 
 import astrbot_plugin_msg_forward_cc.core.digest as digest_mod
 from conftest import FakeCtx, FakeEvent, make_plugin, make_rule
-from astrbot.core.message.components import Node, Nodes, Plain
+from astrbot.core.message.components import Image, Node, Nodes, Plain
 
 from astrbot_plugin_msg_forward_cc.core.forward import _ForwardNodes
 
@@ -583,6 +583,62 @@ class TestForwardMessageWiring:
         await p.forward_message(FakeEvent([Plain(text="排队也汇总")]))
         assert p._queue_total_size() == 1, "普通流程仍按队列间隔入队"
         assert p._digest_total_count() == 1, "同时攒一份进汇总池"
+
+    async def test_digest_types_nothing_selected_sends_directly(self):
+        # 只让文字进池：纯图片消息没有要进池的内容，直接发出去、不建池
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00",
+                                digest_content_types=["plain"])],
+            "queue": {"digest_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Image(file="http://e/a.png")]))
+        assert p._digest_total_count() == 0, "没有进池类型的内容时不建池"
+        assert len(p.context.sent) == 1, "不进池的消息直接发出去"
+
+    def test_digest_types_excludes_chat_records(self):
+        # 聊天记录展开后归入「其他」：没勾进池就不会被攒进汇总
+        from astrbot_plugin_msg_forward_cc.core.content import (
+            _digest_chain_for_types,
+            _digest_types_for,
+        )
+        from astrbot_plugin_msg_forward_cc.domain.constants import CONTENT_TYPES
+
+        allowed = set(CONTENT_TYPES) - {"command"}
+        rule = make_rule(digest_content_types=["plain", "image"])
+        types = _digest_types_for(rule, allowed)
+        assert types == {"plain", "image"}
+
+        record = _ForwardNodes(
+            [Node(content=[Plain(text="记录")], name="阿甲", uin="1")],
+            card_preview_mode="source",
+        )
+        chain = [Plain(text="文字"), record, Image(file="http://e/a.png")]
+        kept = _digest_chain_for_types(chain, types)
+        assert [type(c).__name__ for c in kept] == ["Plain", "Image"], "聊天记录不进池"
+
+        assert _digest_chain_for_types([record], types) == [], "只剩记录时没有可进池内容"
+        assert _digest_types_for(make_rule(), allowed) == allowed, "未配置时全部进池"
+
+    async def test_digest_types_keeps_selected_components_only(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00",
+                                digest_content_types=["plain"])],
+            "queue": {"digest_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="文字"), Image(file="http://e/a.png")]))
+        item = next(iter(p._digest_pool_store.values()))["items"][0]
+        assert [c.text for c in item["chain"] if isinstance(c, Plain)] == ["文字"]
+        assert not any(isinstance(c, Image) for c in item["chain"]), "图片未勾选，不进池"
+        assert len(p.context.sent) == 1, "整条消息不是全部进池，普通流程仍要发"
+
+    async def test_digest_types_default_pools_whole_message(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00")],
+            "queue": {"digest_enabled": True},
+        })
+        await p.forward_message(FakeEvent([Plain(text="全部进池")]))
+        assert p._digest_total_count() == 1
+        assert p.context.sent == [], "未配置进池类型时保持旧行为：整条进池、不再单独发"
 
     async def test_master_switch_off_sends_immediately(self):
         p = make_plugin({
