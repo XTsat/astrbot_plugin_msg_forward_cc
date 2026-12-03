@@ -227,6 +227,7 @@ class MsgForward(star.Star):
             "│   ├── digest at <编号> <HH:MM>: 每天几点汇总一次（off=关闭，优先于周期）\n"
             "│   ├── digest also <编号> <on|off>: 汇总的同时是否照常转发（默认关）\n"
             "│   ├── digest types <编号> <类型...|all>: 哪些内容类型进汇总池（其余直接发）\n"
+            "│   ├── digest summary <inside|separate|off>: 汇总提示放记录内部 / 单独发 / 不显示\n"
             "│   ├── digest min <条数>: 少于该条数就不合并，逐条单独发（1=总是合并）\n"
             "│   ├── digest flush: 立即把攒下的消息发出去（不等周期到点）\n"
             "│   └── digest clear: 丢弃攒下还没发的消息\n"
@@ -1158,6 +1159,7 @@ class MsgForward(star.Star):
             f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
             f"  默认周期：{'⏱' + str(default_minutes) + ' 分钟' if default_minutes > 0 else '关闭'}",
             f"  合并门槛：{self._digest_merge_min_label()}",
+            f"  汇总提示：{self._digest_summary_mode_label()}",
             f"  保留原有聊天记录：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}",
             f"  待发消息：{total} 条",
         ]
@@ -1177,7 +1179,8 @@ class MsgForward(star.Star):
             "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）；"
             "/mf digest at <编号> <HH:MM|off> 设每天几点汇总；"
             "/mf digest also <编号> <on|off> 汇总同时是否照常转发；"
-            "/mf digest types <编号> <类型...|all> 设哪些类型进池（其余直接发）"
+            "/mf digest types <编号> <类型...|all> 设哪些类型进池（其余直接发）；"
+            "/mf digest summary <inside|separate|off> 设汇总提示位置"
         )
         yield event.plain_result("\n".join(lines))
 
@@ -1297,6 +1300,35 @@ class MsgForward(star.Star):
             f"✅ 规则 #{rid}（{self._rule_name(rules[idx])}）汇总同时照常转发已"
             f"{'开启 🟢（消息会正常转发，汇总记录到点再发一遍）' if enabled else '关闭 ⛔（汇总期间不单独转发）'}"
         )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @digest.command("summary")
+    async def cmd_digest_summary(self, event: AstrMessageEvent, mode: str = ""):
+        """设置汇总提示位置：inside=放进聊天记录内部 / separate=单独一条 / off=不显示"""
+        arg = (mode or "").strip().lower()
+        if not arg:
+            yield event.plain_result(
+                f"📋 汇总提示当前：{self._digest_summary_mode_label()}\n"
+                "用法：/mf digest summary <inside|separate|off>\n"
+                "  inside（默认）=「📦 定时汇总 · …」作为聊天记录里的第一个节点，不多发一条消息\n"
+                "  separate = 先单独发一条提示，再发聊天记录\n"
+                "  off = 不发提示，只发聊天记录"
+            )
+            return
+        aliases = {
+            "inside": "inside", "in": "inside", "内部": "inside", "记录内": "inside",
+            "separate": "separate", "split": "separate", "单独": "separate", "分开": "separate",
+            "off": "off", "none": "off", "关闭": "off", "不显示": "off",
+        }
+        key = aliases.get(arg)
+        if not key:
+            yield event.plain_result(
+                "❌ 用法：/mf digest summary <inside|separate|off>（也可写 内部 / 单独 / 关闭）"
+            )
+            return
+        self._conf_set("digest_summary_mode", key)
+        self.config.save_config()
+        yield event.plain_result(f"✅ 汇总提示已设为：{self._digest_summary_mode_label()}")
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @digest.command("types")
@@ -1614,6 +1646,7 @@ class MsgForward(star.Star):
         "digest_enabled": ("queue", "digest_enabled"),
         "default_digest_interval_minutes": ("queue", "default_digest_interval_minutes"),
         "digest_merge_min_count": ("queue", "digest_merge_min_count"),
+        "digest_summary_mode": ("queue", "digest_summary_mode"),
         "digest_preserve_forward": ("queue", "digest_preserve_forward"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
@@ -1740,6 +1773,12 @@ class MsgForward(star.Star):
 
     def _digest_preserve_forward(self) -> bool:
         return _config._digest_preserve_forward(self)
+
+    def _digest_summary_mode(self) -> str:
+        return _config._digest_summary_mode(self)
+
+    def _digest_summary_mode_label(self) -> str:
+        return _config._digest_summary_mode_label(self)
 
     def _digest_daily_at_for(self, rule: dict) -> str:
         return _config._digest_daily_at_for(self, rule)

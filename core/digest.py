@@ -13,6 +13,9 @@
 - 配置 `digest_preserve_forward` 开启时，本身是聊天记录的条目（展开后的 `Nodes`）
   原样单独发、不塞进汇总记录，其余普通消息仍合并成一条——比全部逐条拆分少发很多。
 
+汇总提示（「📦 定时汇总 · …」）默认作为记录内部的第一个节点，不额外发一条消息；
+配置 `digest_summary_mode` 可改成单独先发一条（separate）或完全不发（off）。
+
 池子随时间窗滚动：本轮发完后同一目标的下一个周期从发送时刻重新计时；池子随
 `digest.json` 落盘，重启 / 重载不丢已攒下的消息，错过的周期在启动后立即补发。
 """
@@ -494,11 +497,17 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
 
     记录用 `_ForwardNodes` 而不是 AstrBot 内置的 `Nodes`：内置序列化把节点内的嵌套
     聊天记录写成 `{"messages": [...]}`（没有 `type` 的消息段），协议端会拒收整条记录，
-    这条路径也就永远合并不成功。汇总头单独发一条消息：aiocqhttp 对含 Nodes 的链是
-    「逐段发送」的，头先发出去、记录再失败时，重试整条链会把同一个头再发一遍。"""
+    这条路径也就永远合并不成功。
+
+    汇总提示的位置由 `digest_summary_mode` 决定（`_digest_summary_mode`）：
+    inside（默认）= 作为记录内部的第一个节点，不额外占一条消息；separate = 单独先发
+    一条（此时头与记录分开发，记录重试不会重复发头）；off = 不发提示。"""
     target = str(pool.get("target") or "")
     sent: set[str] = set()
-    chunks = [items[i:i + _DIGEST_MAX_NODES] for i in range(0, len(items), _DIGEST_MAX_NODES)]
+    summary_mode = self._digest_summary_mode()
+    # 汇总提示内部化时占一个节点位，单条记录的节点数上限相应减一
+    max_items = _DIGEST_MAX_NODES - 1 if summary_mode == "inside" else _DIGEST_MAX_NODES
+    chunks = [items[i:i + max(max_items, 1)] for i in range(0, len(items), max(max_items, 1))]
     total = len(chunks)
     for index, chunk in enumerate(chunks, start=1):
         nodes = []
@@ -518,14 +527,22 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
             self, chunk, interval_minutes, rule_label=rule_label,
             part=(index, total) if total > 1 else None, daily_at=daily_at,
         )
-        if not await _digest_send_chain(
-            self, target, [Plain(text=summary)],
-            note=f"定时汇总（{len(chunk)} 条合并记录的汇总头）",
-        ):
-            logger.warning(
-                f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总头发送失败，"
-                f"继续发送合并记录 → {target}"
-            )
+        if summary_mode == "inside":
+            # 提示作为记录内部第一个节点：不多发一条消息，但点开记录能看到汇总范围
+            nodes = [Node(
+                content=[Plain(text=summary)],
+                name="定时汇总",
+                uin="0",
+            )] + nodes
+        elif summary_mode == "separate":
+            if not await _digest_send_chain(
+                self, target, [Plain(text=summary)],
+                note=f"定时汇总（{len(chunk)} 条合并记录的汇总头）",
+            ):
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总头发送失败，"
+                    f"继续发送合并记录 → {target}"
+                )
         record = _ForwardNodes(nodes, card_preview_mode=self._card_preview_mode())
         ok = await _digest_send_chain(
             self, target, [record],

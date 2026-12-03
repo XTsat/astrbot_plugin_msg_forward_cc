@@ -44,6 +44,19 @@ def _nodes_of(result) -> list:
     return []
 
 
+def _summary_of(result) -> str:
+    """取一条发送里的汇总提示文本（记录内部节点或单独一条文字都支持）。"""
+    for comp in _chain_of(result):
+        if isinstance(comp, Plain) and "定时汇总" in (comp.text or ""):
+            return comp.text
+        if isinstance(comp, Nodes) and comp.nodes:
+            first = comp.nodes[0]
+            texts = [c.text for c in first.content if isinstance(c, Plain)]
+            if texts and "定时汇总" in texts[0]:
+                return texts[0]
+    return ""
+
+
 def _pool(p, rule_key: str = "rk", target: str = TARGET) -> dict:
     return p._digest_pool_store.get(f"{rule_key}=>{target}", {})
 
@@ -187,22 +200,50 @@ class TestFlush:
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
-        # 汇总头与记录分两条消息发：协议端对含 Nodes 的链逐段发送，
-        # 合成一条会在记录失败重试时把同一个头重复发出去
-        assert len(p.context.sent) == 2
-        target, summary_result = p.context.sent[0]
+        # 默认「提示放进记录内部」：只发一条消息，不多发一行汇总提示
+        assert len(p.context.sent) == 1
+        target, record_result = p.context.sent[0]
         assert target == TARGET
-        summary = "\n".join(_chain_texts(summary_result))
-        assert "定时汇总" in summary and "2 条消息" in summary
-        assert "来源：群 111" in summary
-        _, record_result = p.context.sent[1]
         assert isinstance(_chain_of(record_result)[0], _ForwardNodes), \
             "记录必须用插件自定义序列化（内置 Nodes 会把嵌套记录写成非法消息段）"
         nodes = _nodes_of(record_result)
-        assert [n.name for n in nodes] == ["阿甲", "阿乙"]
-        assert nodes[0].content[0].text == "第一条"
-        assert [n.uin for n in nodes] == ["10001", "0"], "非数字 ID 必须填 0，否则协议端拒收"
+        assert nodes[0].name == "定时汇总", "第一条是汇总提示节点"
+        summary = _summary_of(record_result)
+        assert "定时汇总" in summary and "2 条消息" in summary
+        assert "来源：群 111" in summary
+        assert [n.name for n in nodes[1:]] == ["阿甲", "阿乙"]
+        assert nodes[1].content[0].text == "第一条"
+        assert [n.uin for n in nodes[1:]] == ["10001", "0"], "非数字 ID 必须填 0，否则协议端拒收"
         assert p._digest_total_count() == 0
+
+    async def test_summary_separate_mode_sends_extra_message(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2,
+                                   "digest_summary_mode": "separate"}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 2, "单独发模式：先一条提示、再一条记录"
+        assert "定时汇总" in "\n".join(_chain_texts(p.context.sent[0][1]))
+        assert _nodes_of(p.context.sent[1][1]), "第二条是记录本身"
+
+    async def test_summary_off_mode_sends_record_only(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2,
+                                   "digest_summary_mode": "off"}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 1
+        assert _summary_of(p.context.sent[0][1]) == "", "关闭时不发汇总提示"
+        nodes = _nodes_of(p.context.sent[0][1])
+        assert [n.content[0].text for n in nodes] == ["a", "b"]
 
     async def test_nested_forward_item_serializes_to_valid_segments(self):
         # 源消息本身就是一条转发记录时，展开后的链里是 _ForwardNodes；
@@ -219,7 +260,7 @@ class TestFlush:
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
-        record = _chain_of(p.context.sent[1][1])[0]
+        record = _chain_of(p.context.sent[0][1])[0]
         assert isinstance(record, _ForwardNodes)
         payload = await record.to_dict()
         for node in payload["messages"]:
@@ -228,11 +269,43 @@ class TestFlush:
                 isinstance(seg, dict) and isinstance(seg.get("type"), str) and seg["type"].strip()
                 for seg in entries
             ), "节点内容里不能出现没有 type 的消息段"
+        # 第一个节点是汇总提示，第二个才是那条记录；
         # 纯嵌套记录按协议端的嵌套 node 数组表达，而不是降级成文本
-        assert payload["messages"][0]["data"]["content"][0]["type"] == "node"
+        assert payload["messages"][0]["data"]["content"][0]["type"] == "text"
+        assert payload["messages"][1]["data"]["content"][0]["type"] == "node"
 
     async def test_summary_sent_once_when_record_retry(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+
+        class RetryCtx(FakeCtx):
+            """第 2 次发送（记录）失败一次，第三次（重试）成功。"""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            async def send_message(self, target: str, result) -> None:
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("record send failed")
+                await super().send_message(target, result)
+
+        p.context = RetryCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        # 提示在记录内部：整轮只有一条记录消息，重试不会额外冒出第二条提示
+        assert len(p.context.sent) == 1
+        assert _summary_of(p.context.sent[0][1]).count("定时汇总") == 1
+        summaries = [text for _, result in p.context.sent for text in _chain_texts(result)
+                     if "定时汇总" in text]
+        assert summaries == [], "内部化模式下不再单独发汇总提示"
+
+    async def test_summary_sent_once_when_record_retry_separate_mode(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2,
+                                   "digest_summary_mode": "separate"}})
 
         class RetryCtx(FakeCtx):
             """第 2 次发送（记录）失败一次，第三次（重试）成功。"""
@@ -274,14 +347,14 @@ class TestFlush:
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
-        assert len(p.context.sent) == 3, "保留的记录 + 汇总头 + 其余消息的合并记录"
+        assert len(p.context.sent) == 2, "保留的记录 + 其余消息的合并记录（提示在记录内部）"
         kept = _chain_of(p.context.sent[0][1])
         assert len(kept) == 1 and isinstance(kept[0], _ForwardNodes), "记录原样单独发"
         assert _chain_texts(p.context.sent[0][1]) == [], "记录不进汇总记录、也不加汇总头"
-        summary = "\n".join(_chain_texts(p.context.sent[1][1]))
+        summary = _summary_of(p.context.sent[1][1])
         assert "2 条消息" in summary, "汇总头只统计被合并的消息"
         assert "记录内容" not in summary
-        nodes = _nodes_of(p.context.sent[2][1])
+        nodes = _nodes_of(p.context.sent[1][1])[1:]
         assert [n.content[0].text for n in nodes] == ["第一条", "第二条"]
         assert p._digest_total_count() == 0
 
@@ -319,7 +392,7 @@ class TestFlush:
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
-        nodes = _nodes_of(p.context.sent[1][1])
+        nodes = _nodes_of(p.context.sent[0][1])
         payload = await _ForwardNodes(nodes, card_preview_mode="source").to_dict()
         assert any(
             seg.get("type") == "node"
@@ -368,7 +441,7 @@ class TestFlush:
         p._digest_pool_store[key]["due_at"] = time.time() - 1
         assert await p._digest_flush(key) is True
 
-        summary = "\n".join(_chain_texts(p.context.sent[0][1]))
+        summary = _summary_of(p.context.sent[0][1])
         assert "每日 23:59" in summary, "每日定点池的汇总头按每天几点展示"
         assert p._digest_total_count() == 0
 
@@ -469,7 +542,8 @@ class TestFlush:
         assert "来源" not in summary
 
     async def test_many_items_split_into_multiple_records(self, monkeypatch):
-        monkeypatch.setattr(digest_mod, "_DIGEST_MAX_NODES", 2)
+        # 汇总提示内部化时占一个节点位，上限 3 → 每条记录装 2 条消息
+        monkeypatch.setattr(digest_mod, "_DIGEST_MAX_NODES", 3)
         p = make_plugin({"queue": {"digest_merge_min_count": 1}})
         p.context = FakeCtx()
         for text in ("a", "b", "c"):
@@ -477,11 +551,12 @@ class TestFlush:
                               source_umo=SOURCE, interval_minutes=60)
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
-        assert len(p.context.sent) == 4, "3 条超过单条记录上限 2 → 拆成 2 条记录（各带一个汇总头）"
+        assert len(p.context.sent) == 2, "3 条超过每条记录 2 条消息 → 拆成 2 条记录"
         records = [_nodes_of(result) for _, result in p.context.sent if _nodes_of(result)]
         assert len(records) == 2
         for nodes in records:
-            assert len(nodes) <= 2
+            assert len(nodes) <= 3, "含汇总提示节点在内不超过 _DIGEST_MAX_NODES"
+            assert nodes[0].name == "定时汇总"
 
 
 class TestWorkerAndLifecycle:
@@ -505,8 +580,8 @@ class TestWorkerAndLifecycle:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert len(p.context.sent) == 2, "汇总头 + 合并记录各一条"
-        assert _nodes_of(p.context.sent[-1][1]), "第二条必须是合并记录"
+        assert len(p.context.sent) == 1, "提示在记录内部，只发一条消息"
+        assert _nodes_of(p.context.sent[-1][1]), "发出去的必须是合并记录"
 
     async def test_flush_all_skips_pool_already_sending(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 1}})

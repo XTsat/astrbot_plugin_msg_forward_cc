@@ -535,6 +535,28 @@ def _digest_next_daily_ts(self, hhmm: str, now: float | None = None) -> float:
     return target.timestamp()
 
 
+def _digest_summary_mode(self) -> str:
+    """汇总提示（「📦 定时汇总 · …」）放在哪里：inside / separate / off。
+
+    - inside（默认）：作为记录内部的第一个节点，不额外占一条消息；
+    - separate：单独一条消息先发（旧行为，便于在会话里一眼看到汇总边界）；
+    - off：完全不发，只发聊天记录本身。
+    未知值回退 inside。"""
+    mode = str(self._conf_get("digest_summary_mode", "inside") or "").strip().lower()
+    if mode in ("separate", "off"):
+        return mode
+    return "inside"
+
+
+def _digest_summary_mode_label(self) -> str:
+    """汇总提示位置的中文展示（/mf digest status 用）。"""
+    return {
+        "inside": "放进聊天记录内部（不额外发消息）",
+        "separate": "单独发一条消息",
+        "off": "不显示",
+    }.get(self._digest_summary_mode(), "放进聊天记录内部（不额外发消息）")
+
+
 def _digest_also_send(self, rule: dict) -> bool:
     """汇总期间是否照常转发（同一批消息既走普通流程、也进汇总池）。
 

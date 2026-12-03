@@ -513,6 +513,22 @@
         "hint": "攒下的条数达到该值才合并成一条聊天记录发出；少于该值改为逐条单独发（1=总是合并）。",
         "default": 2
       },
+      "digest_summary_mode": {
+        "description": "汇总提示怎么显示",
+        "type": "string",
+        "hint": "「📦 定时汇总 · 近 30 分钟 · N 条消息」这行提示放在哪：放进聊天记录内部=作为记录的第一个节点，不额外发一条消息（默认）；单独发一条=先发提示再发记录（旧行为）；不显示=只发聊天记录。",
+        "default": "inside",
+        "options": [
+          "inside",
+          "separate",
+          "off"
+        ],
+        "labels": [
+          "放进聊天记录内部（不额外发消息）",
+          "单独发一条消息",
+          "不显示"
+        ]
+      },
       "digest_preserve_forward": {
         "description": "定时汇总时保留原有聊天记录",
         "type": "bool",
