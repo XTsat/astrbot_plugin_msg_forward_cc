@@ -1148,6 +1148,7 @@ class MsgForward(star.Star):
             f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
             f"  默认周期：{'⏱' + str(default_minutes) + ' 分钟' if default_minutes > 0 else '关闭'}",
             f"  合并门槛：{self._digest_merge_min_label()}",
+            f"  保留原有聊天记录：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}",
             f"  待发消息：{total} 条",
         ]
         if not enabled:
@@ -1156,7 +1157,8 @@ class MsgForward(star.Star):
         lines.extend(self._digest_pool_lines())
         lines.append(
             "\n说明：周期内到达的消息先攒着不发送，到点把攒下的合并成一条聊天记录发出；"
-            "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发。"
+            "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发；"
+            "开启「保留原有聊天记录」（配置 digest_preserve_forward）后，聊天记录原样单独发。"
         )
         lines.append(
             "用法：/mf digest interval <分钟> 设全局默认；"
@@ -1452,6 +1454,7 @@ class MsgForward(star.Star):
         "digest_enabled": ("queue", "digest_enabled"),
         "default_digest_interval_minutes": ("queue", "default_digest_interval_minutes"),
         "digest_merge_min_count": ("queue", "digest_merge_min_count"),
+        "digest_preserve_forward": ("queue", "digest_preserve_forward"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
         "at_nickname_lookup_cache_ttl": ("enhance", "at_nickname_lookup_cache_ttl"),
@@ -1574,6 +1577,9 @@ class MsgForward(star.Star):
 
     def _digest_merge_min_label(self) -> str:
         return _config._digest_merge_min_label(self)
+
+    def _digest_preserve_forward(self) -> bool:
+        return _config._digest_preserve_forward(self)
 
     def _digest_enqueue(self, target: str, chain: list, header_text: str, **kwargs) -> bool:
         return _digest._digest_enqueue(self, target, chain, header_text, **kwargs)

@@ -8,7 +8,9 @@
 - 池内条数 ≥ `digest_merge_min_count`（默认 2）→ 合并成一条合并转发（聊天记录）发出；
 - 条数更少 → 按原样逐条单独发（避免「两条消息也包一个记录」）；
 - 目标平台不支持合并转发（非 QQ 系 / satori）→ 一律逐条单独发，跨平台目标不会因为
-  Nodes 降级成 `[聊天记录]` 占位而丢内容。
+  Nodes 降级成 `[聊天记录]` 占位而丢内容；
+- 配置 `digest_preserve_forward` 开启时，本身是聊天记录的条目（展开后的 `Nodes`）
+  原样单独发、不塞进汇总记录，其余普通消息仍合并成一条——比全部逐条拆分少发很多。
 
 池子随时间窗滚动：本轮发完后同一目标的下一个周期从发送时刻重新计时；池子随
 `digest.json` 落盘，重启 / 重载不丢已攒下的消息，错过的周期在启动后立即补发。
@@ -19,7 +21,7 @@ import secrets
 import time
 
 from astrbot.api import logger
-from astrbot.core.message.components import Node, Plain
+from astrbot.core.message.components import Forward, Node, Nodes, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
 from ..domain.constants import (
@@ -70,6 +72,15 @@ def _digest_node_uin(sender_id: str) -> str:
     填 0 时客户端只显示 nickname，消息本身照常送达。"""
     raw = str(sender_id or "").strip()
     return raw if _FORWARD_NUMERIC_UIN_RE.fullmatch(raw) else "0"
+
+
+def _digest_is_forward_item(chain: list) -> bool:
+    """条目本身是否是一条合并转发（聊天记录）。
+
+    展开后的记录是 `_ForwardNodes` / `Nodes` / `Node`；`Forward` 只在前置展开失败等
+    异常路径残留，同样按「记录」对待。开启保留开关后这类条目不再塞进汇总记录——
+    记录套记录在部分协议端展开 / 显示都更差，原样单独发更好读。"""
+    return any(isinstance(comp, Nodes | Node | Forward) for comp in chain or ())
 
 
 def _digest_source_label(umo: str) -> str:
@@ -387,6 +398,8 @@ async def _digest_flush_guarded(self, key: str) -> bool:
 async def _digest_flush(self, key: str) -> bool:
     """到点发送一个汇总池：够门槛就合并成一条聊天记录，不够就逐条单独发。
 
+    开启 `digest_preserve_forward` 时，本身是聊天记录的条目原样单独发、不塞进汇总
+    记录，其余普通消息仍按门槛合并（记录套记录在部分协议端显示 / 展开都更差）。
     返回是否把本轮攒下的消息全部发出去（失败的消息留在池里，下一轮重试）。"""
     pools = _digest_pools(self)
     pool = pools.get(key)
@@ -403,27 +416,43 @@ async def _digest_flush(self, key: str) -> bool:
     min_count = self._digest_merge_min_count()
     merge_supported = self._target_platform_type(target) in _NODES_TARGET_PLATFORMS
     sent: set[str] = set()
-    if len(items) >= min_count and merge_supported:
-        sent = await _digest_send_merged(
-            self, pool, items, minutes,
+    preserved: list = []
+    merge_items = items
+    if self._digest_preserve_forward() and merge_supported:
+        preserved = [it for it in items if _digest_is_forward_item(it.get("chain") or ())]
+        if preserved:
+            kept = {it.get("uid") for it in preserved}
+            merge_items = [it for it in items if it.get("uid") not in kept]
+    if preserved:
+        logger.info(
+            f"ℹ️ [astrbot_plugin_msg_forward_cc] 定时汇总保留 {len(preserved)} 条原有聊天记录"
+            f"（原样单独发送），其余 {len(merge_items)} 条照常合并 → {target}"
+        )
+        # 记录先发：合并把剩余消息聚成一条，本来就还原不了它们与记录的真实交错顺序
+        sent |= await _digest_send_individually(
+            self, pool, preserved, note="定时汇总（保留原有聊天记录）",
+        )
+    if merge_items and merge_supported and len(merge_items) >= min_count:
+        merged = await _digest_send_merged(
+            self, pool, merge_items, minutes,
             rule_label=pool.get("rule_label", ""),
         )
-        if len(sent) < len(items):
+        sent |= merged
+        rest = [it for it in merge_items if it.get("uid") not in merged]
+        if rest:
             # 合并发送中途失败：没发出去的退回逐条单独发，至少不让消息卡在池里等下一小时
-            rest = [it for it in items if it.get("uid") not in sent]
-            if rest:
-                logger.warning(
-                    f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总合并发送未完成，"
-                    f"剩余 {len(rest)} 条改为逐条单独发送 → {target}"
-                )
-                sent |= await _digest_send_individually(self, pool, rest)
-    else:
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总合并发送未完成，"
+                f"剩余 {len(rest)} 条改为逐条单独发送 → {target}"
+            )
+            sent |= await _digest_send_individually(self, pool, rest)
+    elif merge_items:
         if not merge_supported and len(items) >= min_count:
             logger.info(
                 f"ℹ️ [astrbot_plugin_msg_forward_cc] 目标平台不支持合并转发，"
                 f"{len(items)} 条按时逐条单独发送 → {target}"
             )
-        sent = await _digest_send_individually(self, pool, items)
+        sent |= await _digest_send_individually(self, pool, merge_items)
     ok = len(sent) >= len(items)
     remaining = [it for it in (pool.get("items") or ())
                  if isinstance(it, dict) and it.get("uid") not in sent]
@@ -492,19 +521,33 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
     return sent
 
 
-async def _digest_send_individually(self, pool: dict, items: list) -> set[str]:
-    """把一批消息按原样逐条单独发出去（各自带自己的来源信息头），返回成功集合。"""
+async def _digest_send_individually(self, pool: dict, items: list, *,
+                                    note: str = "定时汇总（逐条）") -> set[str]:
+    """把一批消息按原样逐条单独发出去（各自带自己的来源信息头），返回成功集合。
+
+    `note` 只用于发送失败的日志，区分「逐条兜底」与「保留原有聊天记录」两条路径。"""
     target = str(pool.get("target") or "")
     sent: set[str] = set()
     for it in items:
         chain = list(it.get("chain") or [])
         header = str(it.get("header_text") or "")
+        if header and _digest_is_forward_item(chain):
+            # 来源头与记录分开发：协议端对含记录的链逐段发送，头先发出去、记录再失败时，
+            # 重试整条链会把同一个头再发一遍；头单独发失败就丢掉（记录本身更重要）
+            if not await _digest_send_chain(
+                self, target, [Plain(text=header)], note=f"{note}（来源头）",
+            ):
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总来源头发送失败，"
+                    f"继续发送聊天记录 → {target}"
+                )
+            header = ""
         if header:
             chain = [Plain(text=header)] + chain
         if not chain:
             sent.add(it.get("uid"))
             continue
-        ok = await _digest_send_chain(self, target, chain, note="定时汇总（逐条）")
+        ok = await _digest_send_chain(self, target, chain, note=note)
         if ok:
             sent.add(it.get("uid"))
         # 逐条发送之间让出事件循环，避免一次性灌满协议端

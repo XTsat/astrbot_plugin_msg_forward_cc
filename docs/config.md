@@ -159,6 +159,7 @@
 | 定时汇总总开关 | `digest_enabled` | bool, true | 规则设了汇总周期即进入定时汇总（周期内消息攒着不发，到点合并成一条聊天记录）；关闭后所有规则按普通流程（队列 / 立即）转发，可作紧急刹车 |
 | 默认定时汇总周期（分钟） | `default_digest_interval_minutes` | int, 0 | 规则未显式设置 `digest_interval_minutes` 时继承；0=关闭定时汇总 |
 | 定时汇总合并门槛（条） | `digest_merge_min_count` | int, 2 | 攒下的条数达到该值才合并成一条聊天记录；少于该值逐条单独发；1=总是合并 |
+| 定时汇总保留原有聊天记录 | `digest_preserve_forward` | bool, false | 开启后池里本身是聊天记录（合并转发）的条目原样单独发、不塞进汇总记录，其余普通消息仍合并成一条；默认关闭=全部塞进汇总记录 |
 | 发送媒体前先下载到本地 | `download_media_before_send` | bool, false | 跨设备转发提示找不到文件时才开启 |
 | 转发聊天记录时保留原始发送时间 | `forward_keep_time` | bool, true | 关闭则聊天记录里每条消息显示为转发时的时间 |
 | 合并记录的发送方式 | `forward_send_mode` | string, auto | auto=自动（能原生就原生，含可还原卡片时改走重建还原）/ native=优先原生（不因卡片改走重建）/ rebuild=优先重建（逐条重写，卡片尽量还原）；旧开关 `forward_native_relay` / `forward_card_auto_rebuild` 升级时自动折算 |

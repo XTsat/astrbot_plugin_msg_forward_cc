@@ -477,6 +477,14 @@ def _digest_merge_min_label(self) -> str:
     return f"≥{n} 条才合并，少于此数逐条单独发"
 
 
+def _digest_preserve_forward(self) -> bool:
+    """汇总时是否保留原有聊天记录（原样单独发，不塞进汇总记录）。
+
+    开启后池里本身是合并转发的条目单独发出，普通消息仍合并成一条——比全部逐条拆分
+    少发很多，也比记录套记录更好读。默认关闭 = 全部塞进汇总记录。"""
+    return self._conf_bool("digest_preserve_forward", False)
+
+
 def _rule_queue_max_size(self, rule: dict) -> int:
     """解析某条规则生效的队列长度上限（条）。
 

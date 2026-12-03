@@ -70,6 +70,11 @@ class TestConfig:
         assert p._digest_interval_for(make_rule(digest_interval_minutes=10 ** 9)) == 1440
         assert p._digest_interval_for(make_rule(digest_interval_minutes=1)) == 1
 
+    def test_preserve_forward_default_off(self):
+        assert make_plugin({})._digest_preserve_forward() is False
+        p = make_plugin({"queue": {"digest_preserve_forward": True}})
+        assert p._digest_preserve_forward() is True
+
     def test_merge_min_count(self):
         assert make_plugin({})._digest_merge_min_count() == 2
         assert make_plugin({"queue": {"digest_merge_min_count": 5}})._digest_merge_min_count() == 5
@@ -215,6 +220,108 @@ class TestFlush:
         summaries = [text for _, result in p.context.sent for text in _chain_texts(result)
                      if "定时汇总" in text]
         assert len(summaries) == 1, "记录重试时汇总头不能再发一遍"
+
+    async def test_preserve_forward_sends_records_separately(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2,
+                                   "digest_preserve_forward": True}})
+        p.context = FakeCtx()
+        record = _ForwardNodes(
+            [Node(content=[Plain(text="记录内容")], name="阿甲", uin="10001")],
+            card_preview_mode="source",
+        )
+        p._digest_enqueue(TARGET, [Plain(text="第一条")], "", rule_key="rk",
+                          sender_name="甲", sender_id="1", interval_minutes=60)
+        p._digest_enqueue(TARGET, [record], "", rule_key="rk",
+                          sender_name="乙", sender_id="2", interval_minutes=60)
+        p._digest_enqueue(TARGET, [Plain(text="第二条")], "", rule_key="rk",
+                          sender_name="丙", sender_id="3", interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 3, "保留的记录 + 汇总头 + 其余消息的合并记录"
+        kept = _chain_of(p.context.sent[0][1])
+        assert len(kept) == 1 and isinstance(kept[0], _ForwardNodes), "记录原样单独发"
+        assert _chain_texts(p.context.sent[0][1]) == [], "记录不进汇总记录、也不加汇总头"
+        summary = "\n".join(_chain_texts(p.context.sent[1][1]))
+        assert "2 条消息" in summary, "汇总头只统计被合并的消息"
+        assert "记录内容" not in summary
+        nodes = _nodes_of(p.context.sent[2][1])
+        assert [n.content[0].text for n in nodes] == ["第一条", "第二条"]
+        assert p._digest_total_count() == 0
+
+    async def test_preserve_forward_all_records_sends_no_summary(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1,
+                                   "digest_preserve_forward": True}})
+        p.context = FakeCtx()
+        for name, uid in (("阿甲", "10001"), ("阿乙", "10002")):
+            p._digest_enqueue(
+                TARGET,
+                [_ForwardNodes([Node(content=[Plain(text=name)], name=name, uin=uid)],
+                               card_preview_mode="source")],
+                "", rule_key="rk", sender_name=name, sender_id=uid, interval_minutes=60,
+            )
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 2, "两条记录各自原样发出"
+        for _, result in p.context.sent:
+            assert _nodes_of(result), "每条都必须是记录"
+            assert _chain_texts(result) == [], "没有要合并的普通消息时不发汇总头"
+        assert p._digest_total_count() == 0
+
+    async def test_preserve_forward_off_still_nests_records(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx()
+        record = _ForwardNodes(
+            [Node(content=[Plain(text="记录内容")], name="阿甲", uin="10001")],
+            card_preview_mode="source",
+        )
+        p._digest_enqueue(TARGET, [Plain(text="文字")], "", rule_key="rk",
+                          sender_name="乙", sender_id="2", interval_minutes=60)
+        p._digest_enqueue(TARGET, [record], "", rule_key="rk",
+                          sender_name="丙", sender_id="3", interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        nodes = _nodes_of(p.context.sent[1][1])
+        payload = await _ForwardNodes(nodes, card_preview_mode="source").to_dict()
+        assert any(
+            seg.get("type") == "node"
+            for node in payload["messages"]
+            for seg in node["data"]["content"]
+        ), "开关关闭时记录仍嵌套在汇总记录里（旧行为）"
+
+    async def test_preserved_record_header_not_duplicated_on_retry(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2,
+                                   "digest_preserve_forward": True}})
+
+        class RetryCtx(FakeCtx):
+            """第 2 次发送（记录）失败一次，第三次（重试）成功。"""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            async def send_message(self, target: str, result) -> None:
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("record send failed")
+                await super().send_message(target, result)
+
+        p.context = RetryCtx()
+        record = _ForwardNodes(
+            [Node(content=[Plain(text="记录内容")], name="阿甲", uin="10001")],
+            card_preview_mode="source",
+        )
+        p._digest_enqueue(TARGET, [record], "来源头", rule_key="rk",
+                          sender_name="甲", sender_id="1", interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        headers = [text for _, result in p.context.sent for text in _chain_texts(result)
+                   if "来源头" in text]
+        assert len(headers) == 1, "记录重试时来源头不能再发一遍"
+        assert isinstance(_chain_of(p.context.sent[-1][1])[0], _ForwardNodes)
 
     async def test_below_threshold_sends_individually(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 3}})
