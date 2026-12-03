@@ -80,7 +80,7 @@
 ## 本项目 metadata
 
 - `name`：`astrbot_plugin_msg_forward_cc`；`display_name`：跨平台消息转发；`author`：XTsat；`repo`：`https://github.com/XTsat/astrbot_plugin_msg_forward_cc`。
-- `version`：当前 `v0.10.1`（唯一版本源，发版时改；日常提交不碰）。
+- `version`：当前 `v0.10.2`（唯一版本源，发版时改；日常提交不碰）。
 - `astrbot_version`：`">=4.0.0"`（本项目按 AstrBot 4.x 实际部署环境回填，与上游模板的 3.12+ 口径不冲突——那是最低 Python 版本，不是 AstrBot 版本）。
 - `support_platforms`：19 项（aiocqhttp / qq_official / qq_official_webhook / telegram / wecom / wecom_ai_bot / lark / dingtalk / discord / slack / kook / vocechat / weixin_official_account / weixin_oc / satori / misskey / line / matrix / mattermost），写 `ADAPTER_NAME_2_TYPE` 的 key。
 - `tags`：全量关键词、一个标签一个概念；包含市场检索用的口语词（搬屎 / 搬史 / 搬石），**不因为 README 头部只显示重点就删减**。
