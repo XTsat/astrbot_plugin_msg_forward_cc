@@ -140,9 +140,9 @@ finish 与 start 只在「上一条发送任务本身耗时超过间隔」时不
 
 ## 内容类型筛选与 @ 转发
 
-- 内容类型键：`plain` 文字 / `command` 指令 / `image` 图片 / `face` 表情（仅 QQ 内置表情 Face 组件）/ `record` 语音 / `video` 视频 / `file` 文件 / `at` @提及 / `other` 其他；QQ 收藏的表情/表情包以图片形式到达，归入「图片」
+- 内容类型键：`plain` 文字 / `command` 指令 / `image` 图片 / `face` 表情（仅 QQ 内置表情 Face 组件）/ `record` 语音 / `video` 视频 / `file` 文件 / `at` @提及 / `forward` 聊天记录 / `other` 其他；QQ 收藏的表情/表情包以图片形式到达，归入「图片」
 - **「指令」是消息级类型**：以唤醒词开头的整条消息（`_command_name(event)` 命中）归入 `command`，`_filter_chain_by_types(chain, allowed, is_command=True)` 直接按「是否勾选 `command`」整体保留或整体丢弃；`default_content_types` 与规则级 `content_types` 默认都不含它，因此**指令消息默认不转发**，勾上才转
-- 合并转发（聊天记录，`Nodes`）归入「其他」类型：勾选「其他」才会转发聊天记录；目标平台不支持合并转发（非 `aiocqhttp` / `satori`）时降级为 `[聊天记录]` 文本
+- 合并转发（聊天记录）单列 `forward` 类型：未展开的 `Forward` 与展开后的 `Nodes` / `Node` 都归入它，勾选「聊天记录」才转发；`other` 不再包含聊天记录。升级时 `_migrate_forward_content_type` 会为「勾了 other 但没勾 forward」的旧配置补上 `forward`，避免升级后聊天记录突然不转。目标平台不支持合并转发（非 `aiocqhttp` / `satori`）时降级为 `[聊天记录]` 文本
 - 纯媒体转发（未选中「文字」）时不附带来源信息头（`_should_attach_header`）
 - @ 转发默认策略：At 一律转为文本 `@昵称`（不发送真实 At 组件，彻底规避协议端解析/群成员查询超时）
 - @昵称反查（可选增强，默认关闭，**只在 WebUI 配置**：`at_nickname_lookup` / `at_nickname_lookup_cache_ttl` / 规则级 `at_nickname_lookup`）：开启后按目标群成员列表把 `@昵称` 反查为目标群真实 `qq` 再精确 @；反查顺序「qq 精确匹配优先，昵称兜底」；群成员列表按群缓存（默认 300s），昵称重名跳过反查，拉取失败/无 QQ 协议端/目标非 QQ 群时静默降级，不影响转发

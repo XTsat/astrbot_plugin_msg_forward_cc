@@ -208,10 +208,10 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                 header_sent = False
                 # 判断对象必须是**原始**消息链：原生转发转的是整条源消息，若原消息
                 # 还带文字 / 图片，内容类型筛选后即使只剩一条 Forward 也不能走这条路，
-                # 否则会把没选中的内容一起转过去。同理，规则没勾「其他」（聊天记录
-                # 归入的类型）时也不能走——那条路绕过了重建链路的类型筛选。
+                # 否则会把没选中的内容一起转过去。同理，规则没勾「聊天记录」
+                # （合并转发所属的类型）时也不能走——那条路绕过了重建链路的类型筛选。
                 native_ready = (
-                    "other" in allowed
+                    "forward" in allowed
                     and _is_single_forward_chain(sanitized_chain)
                     and self._native_forward_ready(event, sanitized_chain, target)
                 )
@@ -282,12 +282,17 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                 # 源端临时文件与短效 URL 那时基本都失效了。
                 digest_chain = None
                 # 只攒指定类型时，入池链按同样的类型判定裁剪；裁完为空说明这条消息
-                # 没有要进池的内容，直接走普通流程（不建池、不占池子上限）
+                # 没有要进池的内容，直接走普通流程（不建池、不占池子上限）。
+                # covers_all 表示这条消息的内容**全部**进了池——只有这时普通流程才不再发。
                 digest_pool_chain = base_chain
                 digest_pooling = digest_active
+                digest_covers_all = digest_active and digest_all_types
                 if digest_active and not digest_all_types:
                     digest_pool_chain = _digest_chain_for_types(base_chain, digest_types, is_command)
                     digest_pooling = bool(digest_pool_chain)
+                    digest_covers_all = (
+                        digest_pooling and len(digest_pool_chain) == len(base_chain)
+                    )
                 if digest_pooling:
                     digest_chain = digest_pool_chain
                     if self._queue_localize_mode() != "off":
@@ -311,7 +316,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         show_source=not bool(rule.get("hide_header", self._conf_get("default_hide_header", False))),
                         use_proxy=use_proxy, proxy_url=proxy_url,
                     )
-                    if not digest_also_send and digest_all_types:
+                    if not digest_also_send and digest_covers_all:
                         # 整条消息都进池：普通流程不再发（旧行为）
                         continue
 
@@ -321,7 +326,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     # 原生转发条目成功时根本用不到这份重建链（worker 先让协议端搬），
                     # 记录里几十张图在入队前白下载一遍还拖慢同群后续消息；auto/off
                     # 下直接复用源端链，真回退时再走发送侧的注册 / 重下 / 占位兜底。
-                    if digest_chain is not None and digest_all_types:
+                    if digest_chain is not None and digest_covers_all:
                         # 整条消息都进池时，汇总侧已按同一策略本地化过；共存模式下直接复用，
                         # 避免媒体下载两遍。只攒部分类型时池子链是裁剪过的，不能拿来发普通流程
                         queue_chain = digest_chain

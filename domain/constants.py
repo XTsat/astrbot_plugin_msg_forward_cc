@@ -51,6 +51,7 @@ CONTENT_TYPES = {
     "video": "视频",
     "file": "文件",
     "at": "@提及",
+    "forward": "聊天记录",
     "other": "其他",
 }
 
@@ -67,6 +68,8 @@ _CONTENT_TYPE_ALIASES = {
     "video": "video", "视频": "video",
     "file": "file", "文件": "file",
     "at": "at", "mention": "at", "@提及": "at", "艾特": "at",
+    "forward": "forward", "chatrecord": "forward", "record_forward": "forward",
+    "聊天记录": "forward", "合并转发": "forward", "转发记录": "forward",
     "other": "other", "其他": "other",
 }
 

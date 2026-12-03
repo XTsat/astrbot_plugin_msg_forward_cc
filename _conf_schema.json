@@ -137,6 +137,7 @@
               "video",
               "file",
               "at",
+              "forward",
               "other"
             ],
             "labels": [
@@ -148,6 +149,7 @@
               "视频",
               "文件",
               "@提及",
+              "聊天记录",
               "其他"
             ]
           },
@@ -200,6 +202,7 @@
               "video",
               "file",
               "at",
+              "forward",
               "other"
             ],
             "labels": [
@@ -211,6 +214,7 @@
               "视频",
               "文件",
               "@提及",
+              "聊天记录",
               "其他"
             ]
           },
@@ -259,6 +263,7 @@
           "video",
           "file",
           "at",
+          "forward",
           "other"
         ],
         "render_type": "checkbox",
@@ -271,6 +276,7 @@
           "video",
           "file",
           "at",
+          "forward",
           "other"
         ],
         "labels": [
@@ -282,6 +288,7 @@
           "视频",
           "文件",
           "@提及",
+          "聊天记录",
           "其他"
         ]
       }

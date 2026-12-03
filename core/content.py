@@ -1,4 +1,4 @@
-from astrbot.core.message.components import At, Plain, Image, Record, Video, File, Face
+from astrbot.core.message.components import At, Forward, Node, Nodes, Plain, Image, Record, Video, File, Face
 
 from ..domain.constants import _CONTENT_TYPE_ALIASES, _DEFAULT_ALLOWED_TYPES
 
@@ -16,7 +16,7 @@ def _comp_content_type(comp) -> str:
     注意：「表情」仅指 QQ 内置表情（Face 组件）；收藏的表情/表情包以图片形式
     到达，归入「图片」类型（不同协议端上报形态不一致，无法稳定区分，不重分类）。
     「指令」是消息级类型（以唤醒词开头的整条消息），由 `_filter_chain_by_types`
-    统一改写判定，不在此按组件分类。"""
+    统一改写判定，不在此按组件分类。合并转发（含展开后的记录）归入「聊天记录」。"""
     if isinstance(comp, Plain):
         return "plain"
     if isinstance(comp, Image):
@@ -31,6 +31,10 @@ def _comp_content_type(comp) -> str:
         return "file"
     if isinstance(comp, At):
         return "at"
+    if isinstance(comp, Nodes | Node | Forward):
+        # 聊天记录单独成一类：合并转发未展开（Forward）与展开后的记录（Nodes / Node，
+        # 含插件自己的 _ForwardNodes 子类）都归入 forward，便于「聊天记录直接发、其余进池」
+        return "forward"
     return "other"
 
 

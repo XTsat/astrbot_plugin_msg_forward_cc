@@ -98,7 +98,7 @@ class TestHeaderWithNativeForward:
 class TestNativeForwardRespectsContentTypes:
     """原生转发不能绕过内容类型筛选。
 
-    聊天记录归入「其他」类型；规则没勾「其他」时，原生转发那条路会把整条记录
+    聊天记录归入「聊天记录」类型；规则没勾它时，原生转发那条路会把整条记录
     发出去，而重建链路会按类型筛掉。两条路必须给出一致的结论。
     """
 
@@ -109,12 +109,19 @@ class TestNativeForwardRespectsContentTypes:
 
         assert native_calls(bot) == []
 
-    async def test_other_selected_does_native_relay(self, forward_chain):
+    async def test_forward_selected_does_native_relay(self, forward_chain):
+        bot = FakeBot()
+        p = make_plugin({"rules": [make_rule(content_types=["forward"])]})
+        await p.forward_message(FakeEvent(forward_chain, bot))
+
+        assert native_calls(bot) == ["forward_group_single_msg"]
+
+    async def test_other_selected_does_not_native_relay(self, forward_chain):
         bot = FakeBot()
         p = make_plugin({"rules": [make_rule(content_types=["other"])]})
         await p.forward_message(FakeEvent(forward_chain, bot))
 
-        assert native_calls(bot) == ["forward_group_single_msg"]
+        assert native_calls(bot) == []
 
 
 class TestQueueNativeForward:

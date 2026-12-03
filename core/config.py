@@ -175,6 +175,37 @@ def _migrate_queue_pacing_mode(self) -> None:
         logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列发送节奏迁移失败（不影响正常运行）：{e}")
 
 
+def _migrate_forward_content_type(self) -> None:
+    """把存量配置里的「其他」补上新的「聊天记录」类型。
+
+    聊天记录从「其他」独立成 `forward` 之后，旧配置（全局默认 / 规则级）只勾了
+    「其他」时会把聊天记录一并筛掉，升级后行为突然变化。迁移只在「勾了 other 但
+    没有 forward」时补一项 forward，其余情况不动；改过才保存。"""
+    try:
+        changed = False
+        default_types = self._conf_get("default_content_types", None)
+        if isinstance(default_types, list) and "other" in default_types \
+                and "forward" not in default_types:
+            self._conf_set("default_content_types", [*default_types, "forward"])
+            changed = True
+        for rule in self.config.get("rules", []) or []:
+            if not isinstance(rule, dict):
+                continue
+            types = rule.get("content_types")
+            if isinstance(types, list) and "other" in types and "forward" not in types:
+                rule["content_types"] = [*types, "forward"]
+                changed = True
+        if changed:
+            save = getattr(self.config, "save_config", None)
+            if callable(save):
+                save()
+            logger.info(
+                "✅ [astrbot_plugin_msg_forward_cc] 内容类型新增「聊天记录」，已为勾选「其他」的旧配置补上"
+            )
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 内容类型迁移失败（不影响正常运行）：{e}")
+
+
 def _conf_bool(self, key: str, default: bool) -> bool:
     """读取布尔配置，兼容字符串形式的 false / 0 / off / no。"""
     val = self._conf_get(key, default)

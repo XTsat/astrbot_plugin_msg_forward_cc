@@ -640,6 +640,35 @@ class TestForwardMessageWiring:
         assert p._digest_total_count() == 1
         assert p.context.sent == [], "未配置进池类型时保持旧行为：整条进池、不再单独发"
 
+    async def test_digest_types_forward_type_keeps_records_in_pool(self):
+        # 勾了「聊天记录」：记录留在池子里参与合并，而不是直接发
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00",
+                                digest_content_types=["forward"])],
+            "queue": {"digest_enabled": True},
+        })
+        record = _ForwardNodes(
+            [Node(content=[Plain(text="记录")], name="阿甲", uin="1")],
+            card_preview_mode="source",
+        )
+        await p.forward_message(FakeEvent([record]))
+        assert p._digest_total_count() == 1, "聊天记录属于进池类型，应攒进池"
+        assert p.context.sent == [], "整条消息都进池，普通流程不再发"
+
+    async def test_digest_types_forward_excluded_sends_record_directly(self):
+        p = make_plugin({
+            "rules": [make_rule(digest_daily_at="23:00",
+                                digest_content_types=["plain", "image"])],
+            "queue": {"digest_enabled": True},
+        })
+        record = _ForwardNodes(
+            [Node(content=[Plain(text="记录")], name="阿甲", uin="1")],
+            card_preview_mode="source",
+        )
+        await p.forward_message(FakeEvent([record]))
+        assert p._digest_total_count() == 0, "没勾聊天记录时不该进池"
+        assert len(p.context.sent) == 1, "聊天记录直接发出去"
+
     async def test_master_switch_off_sends_immediately(self):
         p = make_plugin({
             "rules": [make_rule(digest_interval_minutes=60)],
@@ -648,6 +677,31 @@ class TestForwardMessageWiring:
         await p.forward_message(FakeEvent([Plain(text="立即")]))
         assert len(p.context.sent) == 1
         assert p._digest_total_count() == 0
+
+
+class TestContentTypeMigration:
+    def test_legacy_other_gets_forward(self):
+        p = make_plugin({
+            "rules": [make_rule(content_types=["plain", "other"])],
+            "basic": {"default_content_types": ["plain", "other"]},
+        })
+        p._migrate_forward_content_type()
+        assert "forward" in p.config["rules"][0]["content_types"]
+        assert "forward" in p.config["basic"]["default_content_types"]
+
+    def test_forward_already_present_untouched(self):
+        p = make_plugin({
+            "rules": [make_rule(content_types=["plain", "forward", "other"])],
+            "basic": {"default_content_types": ["forward"]},
+        })
+        p._migrate_forward_content_type()
+        assert p.config["rules"][0]["content_types"].count("forward") == 1
+        assert p.config["basic"]["default_content_types"] == ["forward"]
+
+    def test_plain_only_untouched(self):
+        p = make_plugin({"rules": [make_rule(content_types=["plain"])]})
+        p._migrate_forward_content_type()
+        assert p.config["rules"][0]["content_types"] == ["plain"]
 
 
 class TestRuleListMarkers:

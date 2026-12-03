@@ -169,7 +169,7 @@ class TestHasMediaUsesPreLocalizationChain:
 class TestContentTypeWithForward:
     """合并转发的内容类型筛选语义（与改造前逐格对齐）。
 
-    关键点：原始链里的一条 Forward 归入「其他」，展开失败后会变成「文字」占位。
+    关键点：原始链里的一条 Forward 归入「聊天记录」，展开失败后会变成「文字」占位。
     两者命中不同类型，所以必须等展开之后再筛，不能提前按原始链判定。
     """
 
@@ -203,18 +203,23 @@ class TestContentTypeWithForward:
     async def test_plain_only_sends_nothing_on_success(self):
         assert await self._run(["plain"], expand_ok=True) == []
 
-    async def test_other_only_sends_record_on_success(self):
-        chain = await self._run(["other"], expand_ok=True)
+    async def test_forward_only_sends_record_on_success(self):
+        chain = await self._run(["forward"], expand_ok=True)
         assert len(chain) == 1
         assert type(chain[0]).__name__ == "_ForwardNodes"
 
-    async def test_other_only_sends_nothing_on_failure(self):
-        assert await self._run(["other"], expand_ok=False) == []
+    async def test_forward_only_sends_nothing_on_failure(self):
+        assert await self._run(["forward"], expand_ok=False) == []
 
     async def test_both_types_covers_both_outcomes(self):
-        assert len(await self._run(["plain", "other"], expand_ok=True)) == 1
-        chain = await self._run(["plain", "other"], expand_ok=False)
+        assert len(await self._run(["plain", "forward"], expand_ok=True)) == 1
+        chain = await self._run(["plain", "forward"], expand_ok=False)
         assert [getattr(c, "text", None) for c in chain] == ["[聊天记录]"]
+
+    async def test_other_no_longer_covers_records(self):
+        # 聊天记录独立成 forward 之后，「其他」不再包含聊天记录
+        assert await self._run(["other"], expand_ok=True) == []
+        assert await self._run(["other"], expand_ok=False) == []
 
 
 class TestBehaviorParityWithPreRefactor:

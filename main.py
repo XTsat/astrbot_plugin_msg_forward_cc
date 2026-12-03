@@ -89,6 +89,7 @@ class MsgForward(star.Star):
         self._migrate_forward_mode()
         self._migrate_forward_layers()
         self._migrate_queue_pacing_mode()
+        self._migrate_forward_content_type()
 
     def _migrate_legacy_umo_lists(self):
         return _config._migrate_legacy_umo_lists(self)
@@ -115,6 +116,9 @@ class MsgForward(star.Star):
 
     def _migrate_queue_pacing_mode(self) -> None:
         return _config._migrate_queue_pacing_mode(self)
+
+    def _migrate_forward_content_type(self) -> None:
+        return _config._migrate_forward_content_type(self)
 
     def _format_origin_header(self, event: AstrMessageEvent, umo: str) -> str:
         return _rules._format_origin_header(self, event, umo)
@@ -584,9 +588,11 @@ class MsgForward(star.Star):
             else:
                 lines.append("（其余规则继承全局默认）")
             lines.append(
-                "类型：plain=文字 command=指令 image=图片 face=表情 record=语音 video=视频 file=文件 at=@提及 other=其他\n"
+                "类型：plain=文字 command=指令 image=图片 face=表情 record=语音 video=视频 file=文件 at=@提及 forward=聊天记录 other=其他\n"
                 "      指令=以唤醒词开头的整条消息，默认不勾选（即指令消息默认不转发）\n"
-                "别名：text=文字 cmd/指令=指令 img=图片 sticker/emoji=表情 voice=语音 mention=@提及 all=全部\n"
+                "      聊天记录=合并转发（含展开后的记录），从「其他」里独立出来\n"
+                "别名：text=文字 cmd/指令=指令 img=图片 sticker/emoji=表情 voice=语音 mention=@提及\n"
+                "      聊天记录/合并转发/转发记录=forward all=全部\n"
                 "      中文名可直接使用，例：/mf content 2 表情（等价 face）、/mf content 3 图片 文字\n"
                 "用法：/mf content default <类型...> 设全局默认（all=全选）；\n"
                 "/mf content <编号> <类型...> 设规则级；/mf content <编号> inherit 继承全局"
