@@ -18,7 +18,9 @@ import pytest
 
 import astrbot_plugin_msg_forward_cc.core.digest as digest_mod
 from conftest import FakeCtx, FakeEvent, make_plugin, make_rule
-from astrbot.core.message.components import Nodes, Plain
+from astrbot.core.message.components import Node, Nodes, Plain
+
+from astrbot_plugin_msg_forward_cc.core.forward import _ForwardNodes
 
 SOURCE = "qq-main:GroupMessage:111"
 TARGET = "qq-main:GroupMessage:222"
@@ -144,17 +146,75 @@ class TestFlush:
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
-        assert len(p.context.sent) == 1
-        target, result = p.context.sent[0]
+        # 汇总头与记录分两条消息发：协议端对含 Nodes 的链逐段发送，
+        # 合成一条会在记录失败重试时把同一个头重复发出去
+        assert len(p.context.sent) == 2
+        target, summary_result = p.context.sent[0]
         assert target == TARGET
-        summary = "\n".join(_chain_texts(result))
+        summary = "\n".join(_chain_texts(summary_result))
         assert "定时汇总" in summary and "2 条消息" in summary
         assert "来源：群 111" in summary
-        nodes = _nodes_of(result)
+        _, record_result = p.context.sent[1]
+        assert isinstance(_chain_of(record_result)[0], _ForwardNodes), \
+            "记录必须用插件自定义序列化（内置 Nodes 会把嵌套记录写成非法消息段）"
+        nodes = _nodes_of(record_result)
         assert [n.name for n in nodes] == ["阿甲", "阿乙"]
         assert nodes[0].content[0].text == "第一条"
         assert [n.uin for n in nodes] == ["10001", "0"], "非数字 ID 必须填 0，否则协议端拒收"
         assert p._digest_total_count() == 0
+
+    async def test_nested_forward_item_serializes_to_valid_segments(self):
+        # 源消息本身就是一条转发记录时，展开后的链里是 _ForwardNodes；
+        # 内置 Nodes 序列化会把它写成 {"messages": [...]}（无 type），协议端整条拒收
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx()
+        nested = _ForwardNodes(
+            [Node(content=[Plain(text="记录里的内容")], name="阿甲", uin="10001")],
+            card_preview_mode="source",
+        )
+        p._digest_enqueue(TARGET, [nested], "", rule_key="rk",
+                          source_umo=SOURCE, sender_name="阿乙", sender_id="10002",
+                          interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        record = _chain_of(p.context.sent[1][1])[0]
+        assert isinstance(record, _ForwardNodes)
+        payload = await record.to_dict()
+        for node in payload["messages"]:
+            entries = node["data"]["content"]
+            assert all(
+                isinstance(seg, dict) and isinstance(seg.get("type"), str) and seg["type"].strip()
+                for seg in entries
+            ), "节点内容里不能出现没有 type 的消息段"
+        # 纯嵌套记录按协议端的嵌套 node 数组表达，而不是降级成文本
+        assert payload["messages"][0]["data"]["content"][0]["type"] == "node"
+
+    async def test_summary_sent_once_when_record_retry(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+
+        class RetryCtx(FakeCtx):
+            """第 2 次发送（记录）失败一次，第三次（重试）成功。"""
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            async def send_message(self, target: str, result) -> None:
+                self.calls += 1
+                if self.calls == 2:
+                    raise RuntimeError("record send failed")
+                await super().send_message(target, result)
+
+        p.context = RetryCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        summaries = [text for _, result in p.context.sent for text in _chain_texts(result)
+                     if "定时汇总" in text]
+        assert len(summaries) == 1, "记录重试时汇总头不能再发一遍"
 
     async def test_below_threshold_sends_individually(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 3}})
@@ -230,9 +290,11 @@ class TestFlush:
                               source_umo=SOURCE, interval_minutes=60)
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
-        assert len(p.context.sent) == 2, "3 条超过单条记录上限 2 → 拆成 2 条记录"
-        for _, result in p.context.sent:
-            assert len(_nodes_of(result)) <= 2
+        assert len(p.context.sent) == 4, "3 条超过单条记录上限 2 → 拆成 2 条记录（各带一个汇总头）"
+        records = [_nodes_of(result) for _, result in p.context.sent if _nodes_of(result)]
+        assert len(records) == 2
+        for nodes in records:
+            assert len(nodes) <= 2
 
 
 class TestWorkerAndLifecycle:
@@ -256,7 +318,8 @@ class TestWorkerAndLifecycle:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert len(p.context.sent) == 1
+        assert len(p.context.sent) == 2, "汇总头 + 合并记录各一条"
+        assert _nodes_of(p.context.sent[-1][1]), "第二条必须是合并记录"
 
     async def test_flush_all_skips_pool_already_sending(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 1}})

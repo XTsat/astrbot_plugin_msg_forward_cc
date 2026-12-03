@@ -19,7 +19,7 @@ import secrets
 import time
 
 from astrbot.api import logger
-from astrbot.core.message.components import Node, Nodes, Plain
+from astrbot.core.message.components import Node, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
 from ..domain.constants import (
@@ -31,6 +31,7 @@ from ..domain.constants import (
 )
 from ..utils.jsonio import load_json, save_json
 from ..utils.media import _prepare_chain_for_media_urls, _prepare_chain_for_queue
+from .forward import _ForwardNodes
 from .serialize import _deserialize_chain, _serialize_chain
 
 
@@ -444,7 +445,12 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
     """把一批消息合并成合并转发（聊天记录）发出去，返回成功发出的消息 uid 集合。
 
     节点数超过 `_DIGEST_MAX_NODES` 时拆成多条记录依次发（协议端对单条记录条数有限制），
-    拆出来的每一批都带同样的汇总头与「第 i/n 部分」。"""
+    拆出来的每一批都带同样的汇总头与「第 i/n 部分」。
+
+    记录用 `_ForwardNodes` 而不是 AstrBot 内置的 `Nodes`：内置序列化把节点内的嵌套
+    聊天记录写成 `{"messages": [...]}`（没有 `type` 的消息段），协议端会拒收整条记录，
+    这条路径也就永远合并不成功。汇总头单独发一条消息：aiocqhttp 对含 Nodes 的链是
+    「逐段发送」的，头先发出去、记录再失败时，重试整条链会把同一个头再发一遍。"""
     target = str(pool.get("target") or "")
     sent: set[str] = set()
     chunks = [items[i:i + _DIGEST_MAX_NODES] for i in range(0, len(items), _DIGEST_MAX_NODES)]
@@ -467,9 +473,17 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
             self, chunk, interval_minutes, rule_label=rule_label,
             part=(index, total) if total > 1 else None,
         )
-        chain = [Plain(text=summary), Nodes(nodes=nodes)]
+        if not await _digest_send_chain(
+            self, target, [Plain(text=summary)],
+            note=f"定时汇总（{len(chunk)} 条合并记录的汇总头）",
+        ):
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总头发送失败，"
+                f"继续发送合并记录 → {target}"
+            )
+        record = _ForwardNodes(nodes, card_preview_mode=self._card_preview_mode())
         ok = await _digest_send_chain(
-            self, target, chain,
+            self, target, [record],
             note=f"定时汇总（{len(chunk)} 条合并记录）",
         )
         if not ok:
