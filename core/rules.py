@@ -191,3 +191,26 @@ def _sender_view_text(self) -> str:
     )
     lines.append("\n" + self._sender_usage_text())
     return "\n".join(lines)
+
+
+def _rules_view_text(self, current_umo: str, show_all: bool = False) -> str:
+    """生成转发规则列表文本，供 /mf list、/mf listall 与 LLM 工具复用。
+
+    show_all=True 列出全部规则（同 listall）；否则只列 source_umo 匹配 current_umo 的规则。"""
+    rules = self.config.get("rules", [])
+    if show_all:
+        if not rules:
+            return "📭 暂无规则"
+        lines = ["📜 所有转发规则："]
+        lines.extend(self._format_rules(list(enumerate(rules, start=1))))
+        return "\n".join(lines)
+    matched = [
+        (idx, r)
+        for idx, r in enumerate(rules, start=1)
+        if current_umo in self._umo_list(r, "source_umo")
+    ]
+    if not matched:
+        return f"📭 当前会话 {current_umo} 没有规则"
+    lines = [f"📜 当前会话({current_umo}) 的规则："]
+    lines.extend(self._format_rules(matched))
+    return "\n".join(lines)

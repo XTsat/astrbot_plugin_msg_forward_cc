@@ -66,6 +66,25 @@
 
 **`hide` 与 `hidelist` 说明**：`hidelist` / `hidelistall` 命令已在 v0.4.6 移除（来源信息状态由 `/mf list` / `/mf listall` 的 🔒/🔓 标记覆盖），**不要再实现或引用它们**。
 
+## LLM 自然语言工具（function calling）
+
+开启 AstrBot 的模型函数调用后，用户可直接用自然语言操作常用功能，无需背指令。工具在插件里通过 `@filter.llm_tool` 注册；只读工具对所有成员开放，写操作工具在工具内部再校验一次管理员（`event.is_admin()`），与命令层 ADMIN 保持一致。
+
+| 工具 | 权限 | 功能 |
+|------|------|------|
+| `mf_help` | 全部 | 返回本插件能力概览与口语示例 |
+| `mf_queue_status` | 全部 | 查看发送队列状态与积压 |
+| `mf_digest_status` | 全部 | 查看定时汇总池状态 |
+| `mf_rules_list` | 全部 | 查看规则列表（`scope=current/all`） |
+| `mf_queue_flush` | 管理员 | 立即把发送队列积压全部发出（绕过间隔节流）；开启汇总池时须 `confirm=true` |
+| `mf_queue_control` | 管理员 | 发送队列 `pause` / `resume` / `clear` |
+| `mf_digest_control` | 管理员 | 定时汇总池 `flush` / `clear` |
+| `mf_rule_toggle` | 管理员 | 启用/停用指定编号的规则 |
+| `mf_rule_delete` | 管理员 | 删除指定编号的规则 |
+
+- 这些工具是「自然语言入口」，行为与同名命令一致；命令（`/mf …`）仍是权威入口，配置类复杂操作（新增绑定、冷却、过滤、内容类型、汇总周期等）仍走命令或 WebUI。
+- 工具仅在 AstrBot 启用函数调用且当前模型支持 tools 时可用；未开启时插件其余功能不受影响（工具注册本身不会报错）。
+
 ## bindraw 解析逻辑（`build_umo`）
 
 - 平台简写表：`df=default`、`qq=aiocqhttp`、`wx=weixin_oc`、`tg=telegram`、`dc=discord`

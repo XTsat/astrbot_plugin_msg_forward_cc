@@ -348,6 +348,44 @@ def _digest_pool_lines(self) -> list:
     return lines
 
 
+def _digest_status_text(self) -> str:
+    """生成定时汇总完整状态文本（含总开关/默认周期/门槛/提示 + 各汇总池）。
+
+    供 /mf digest status 命令与 LLM 工具复用，避免两处文案漂移。"""
+    enabled = bool(self._conf_get("digest_enabled", True))
+    default_minutes = int(self._conf_get("default_digest_interval_minutes", 0) or 0)
+    total = self._digest_total_count()
+    lines = [
+        "📋 定时队列池（定时汇总）状态：",
+        f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
+        f"  默认周期：{'⏱' + str(default_minutes) + ' 分钟' if default_minutes > 0 else '关闭'}",
+        f"  合并门槛：{self._digest_merge_min_label()}",
+        f"  汇总提示：{self._digest_summary_mode_label()}",
+        f"  保留原有聊天记录：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}",
+        f"  待发消息：{total} 条",
+    ]
+    if not enabled:
+        lines.append("  ⛔ 总开关已停用，所有规则按普通流程转发（/mf digest on 恢复）")
+    lines.append("\n📋 各汇总池（规则 / 目标 / 攒下的条数 / 下一轮）：")
+    lines.extend(self._digest_pool_lines())
+    lines.append(
+        "\n说明：周期内到达的消息先攒着不发送，到点把攒下的合并成一条聊天记录发出；"
+        "规则可设「周期分钟」或「每天 HH:MM」二选一（同时设置以每日定点为准）；"
+        "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发；"
+        "开启「保留原有聊天记录」（配置 digest_preserve_forward）后，聊天记录原样单独发；"
+        "开启「汇总同时照常转发」（/mf digest also）后消息会正常转发、汇总到点再发一遍。"
+    )
+    lines.append(
+        "用法：/mf digest interval <分钟> 设全局默认；"
+        "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）；"
+        "/mf digest at <编号> <HH:MM|off> 设每天几点汇总；"
+        "/mf digest also <编号> <on|off> 汇总同时是否照常转发；"
+        "/mf digest types <编号> <类型...|all> 设哪些类型进池（其余直接发）；"
+        "/mf digest summary <inside|separate|off> 设汇总提示位置"
+    )
+    return "\n".join(lines)
+
+
 async def _digest_worker(self) -> None:
     """后台汇总 worker：到点把池子发出去。
 

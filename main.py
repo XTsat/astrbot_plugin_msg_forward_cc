@@ -265,6 +265,8 @@ class MsgForward(star.Star):
             "@ 对象」后按目标群成员列表把 @昵称 换成真实 qq 再精确 @（默认关闭，WebUI 配置）。\n"
             "指令消息：以唤醒词开头的消息（如 /help）整条归入内容类型「指令」，默认不勾选=不转发；\n"
             "要转发就 /mf content default 指令 或 /mf content <编号> 指令 勾上（/mf content list 看类型）。\n"
+            "自然语言：开启 AstrBot 的 LLM 函数调用后，可直接说「把发送队列的消息立即发出来」\n"
+            "「看看队列积压多少」「把汇总池攒的消息现在发出去」「停用第 2 条规则」等，无需记指令。\n"
             "唤醒词只跟随 AstrBot 全局唤醒词（wake_prefix，默认 /），插件不单独设置前缀。\n"
             "用户黑白名单：按发送者 UID 精确过滤（UID 见 AstrBot /sid 输出），黑名单=名单里的 UID 不转发，\n"
             "白名单=只转发名单里的 UID；规则级可覆盖全局，名单为空时不生效。"
@@ -379,21 +381,15 @@ class MsgForward(star.Star):
     def _format_rules(self, items) -> list:
         return _rules._format_rules(self, items)
 
+    def _rules_view_text(self, current_umo: str, show_all: bool = False) -> str:
+        return _rules._rules_view_text(self, current_umo, show_all)
+
     @filter.permission_type(filter.PermissionType.ADMIN)
     @mf.command("list")
     async def cmd_list(self, event: AstrMessageEvent):
         """列出与当前会话相关的所有转发规则"""
         source_umo = str(event.unified_msg_origin)
-        rules = self.config.get("rules", [])
-        matched = [(idx, r) for idx, r in enumerate(rules, start=1)
-                   if source_umo in MsgForward._umo_list(r, "source_umo")]
-        if not matched:
-            yield event.plain_result(f"📭 当前会话 {source_umo} 没有规则")
-            return
-
-        lines = [f"📜 当前会话({source_umo}) 的规则："]
-        lines.extend(self._format_rules(matched))
-        yield event.plain_result("\n".join(lines))
+        yield event.plain_result(self._rules_view_text(source_umo, show_all=False))
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @mf.command("hide")
@@ -651,14 +647,7 @@ class MsgForward(star.Star):
     @mf.command("listall")
     async def cmd_list_all(self, event: AstrMessageEvent):
         """列出所有转发规则"""
-        rules = self.config.get("rules", [])
-        if not rules:
-            yield event.plain_result("📭 暂无规则")
-            return
-
-        lines = ["📜 所有转发规则："]
-        lines.extend(self._format_rules(list(enumerate(rules, start=1))))
-        yield event.plain_result("\n".join(lines))
+        yield event.plain_result(self._rules_view_text("", show_all=True))
 
     @staticmethod
     def _filter_item_tag(item_type: str) -> str:
@@ -1118,38 +1107,7 @@ class MsgForward(star.Star):
     @digest.command("status")
     async def cmd_digest_status(self, event: AstrMessageEvent):
         """查看定时汇总（定时队列池）状态与配置"""
-        enabled = bool(self._conf_get("digest_enabled", True))
-        default_minutes = int(self._conf_get("default_digest_interval_minutes", 0) or 0)
-        total = self._digest_total_count()
-        lines = [
-            "📋 定时队列池（定时汇总）状态：",
-            f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
-            f"  默认周期：{'⏱' + str(default_minutes) + ' 分钟' if default_minutes > 0 else '关闭'}",
-            f"  合并门槛：{self._digest_merge_min_label()}",
-            f"  汇总提示：{self._digest_summary_mode_label()}",
-            f"  保留原有聊天记录：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}",
-            f"  待发消息：{total} 条",
-        ]
-        if not enabled:
-            lines.append("  ⛔ 总开关已停用，所有规则按普通流程转发（/mf digest on 恢复）")
-        lines.append("\n📋 各汇总池（规则 / 目标 / 攒下的条数 / 下一轮）：")
-        lines.extend(self._digest_pool_lines())
-        lines.append(
-            "\n说明：周期内到达的消息先攒着不发送，到点把攒下的合并成一条聊天记录发出；"
-            "规则可设「周期分钟」或「每天 HH:MM」二选一（同时设置以每日定点为准）；"
-            "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发；"
-            "开启「保留原有聊天记录」（配置 digest_preserve_forward）后，聊天记录原样单独发；"
-            "开启「汇总同时照常转发」（/mf digest also）后消息会正常转发、汇总到点再发一遍。"
-        )
-        lines.append(
-            "用法：/mf digest interval <分钟> 设全局默认；"
-            "/mf digest set <编号> <分钟|inherit> 设规则级周期（0=关闭该规则汇总）；"
-            "/mf digest at <编号> <HH:MM|off> 设每天几点汇总；"
-            "/mf digest also <编号> <on|off> 汇总同时是否照常转发；"
-            "/mf digest types <编号> <类型...|all> 设哪些类型进池（其余直接发）；"
-            "/mf digest summary <inside|separate|off> 设汇总提示位置"
-        )
-        yield event.plain_result("\n".join(lines))
+        yield event.plain_result(self._digest_status_text())
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @digest.command("on")
@@ -1789,6 +1747,9 @@ class MsgForward(star.Star):
     def _digest_pool_lines(self) -> list:
         return _digest._digest_pool_lines(self)
 
+    def _digest_status_text(self) -> str:
+        return _digest._digest_status_text(self)
+
     def _digest_clear(self) -> int:
         return _digest._digest_clear(self)
 
@@ -1850,6 +1811,205 @@ class MsgForward(star.Star):
 
     async def _forward_event(self, event: AstrMessageEvent, source_umo: str, rules: list[tuple[int, dict]], command_name: str | None, is_command: bool, arrived_at: float | None=None) -> None:
         return await _event_flow._forward_event(self, event, source_umo, rules, command_name, is_command, arrived_at)
+
+    # ---- LLM 自然语言工具（function calling）----
+    # 只读工具对所有成员开放；写操作工具在工具内再校验一次管理员——AstrBot 插件工具
+    # 默认对 member 开放，命令层的 @filter.permission_type(ADMIN) 不会作用到 LLM 工具。
+    def _llm_require_admin(self, event: AstrMessageEvent, action: str) -> str | None:
+        """写操作工具的权限闸：管理员返回 None，非管理员返回权限不足提示。"""
+        if bool(event.is_admin()):
+            return None
+        return (
+            f"[权限不足]「{action}」属于管理员操作，仅管理员可执行。"
+            "可让管理员来操作，或改用只读查询（查看队列 / 汇总 / 规则状态）。"
+        )
+
+    @filter.llm_tool("mf_help")
+    async def llm_mf_help(self, event: AstrMessageEvent) -> str:
+        """查看本消息转发插件（MsgForward）能用自然语言完成哪些操作。
+
+        当用户询问这个转发插件能做什么、有什么功能、怎么用，或不清楚如何表达诉求时调用。
+        只返回能力概览与口语示例，不做任何修改。
+        """
+        return (
+            "MsgForward 消息转发插件：在不同聊天平台/会话之间同步转发消息。"
+            "可用自然语言完成的操作：\n"
+            "1) 发送队列：查看队列状态与积压、把积压消息立即发出、暂停/恢复队列、清空队列。\n"
+            "2) 定时汇总池：查看汇总状态、把攒下的消息立即发出、清空汇总池。\n"
+            "3) 转发规则：查看规则列表、启用/停用某条规则、删除某条规则。\n"
+            "口语示例：“把发送队列里的消息立即发出来”“队列积压多少了”“暂停一下队列”"
+            "“把汇总池里攒的消息现在发出去”“看看有哪些转发规则”“把第 2 条规则停用”。\n"
+            "更复杂的配置（新增绑定、冷却、过滤、内容类型、汇总周期等）请用 /mf 指令或 WebUI。"
+        )
+
+    @filter.llm_tool("mf_queue_status")
+    async def llm_mf_queue_status(self, event: AstrMessageEvent) -> str:
+        """查看发送队列状态：总开关、是否暂停、默认间隔、上限、当前积压条数与各规则队列情况。
+
+        当用户询问队列积压了多少、队列是否在运行/被暂停、队列配置时调用。只读，不修改状态。
+        """
+        return self._queue_status_text()
+
+    @filter.llm_tool("mf_queue_flush")
+    async def llm_mf_queue_flush(self, event: AstrMessageEvent, confirm: bool = False) -> str:
+        """立即把发送队列里积压的消息全部发出去（绕过队列间隔节流，一次排空）。
+
+        当用户明确要求把【发送队列】的积压“现在/立即发出来、别再等了”时调用。
+        【重要】这是“发送队列”，不是“定时汇总池”。若用户只说“把队列/攒的消息发出来”
+        且已开启定时汇总，应优先调用 mf_digest_control（action=flush）发汇总池；
+        只有用户明确指发送队列、且要一次性全部刷出时才用本工具。
+        当定时汇总（队列池）已启用时，本工具不会直接发送，而是返回确认提示；得到用户
+        明确确认后，再带 confirm=true 重新调用才会真正排空。
+
+        Args:
+            confirm (boolean): 是否已获得用户对“把发送队列全部立即发出”的明确确认。默认 false；开启定时汇总时必须为 true 才执行。
+        """
+        denied = self._llm_require_admin(event, "立即排空发送队列")
+        if denied:
+            return denied
+        n = self._queue_total_size()
+        if n <= 0:
+            return "发送队列当前没有积压，无需发送。"
+        if self._queue_flush_needs_confirm() and not confirm:
+            m = self._digest_total_count()
+            return (
+                "⚠️ 已开启定时汇总（队列池），需要先区分要发哪个：\n"
+                f"· 发送队列积压 {n} 条（立即全部发出会一次性刷出这些消息）\n"
+                f"· 定时汇总池攒了 {m} 条（若用户想提前发攒下的消息，应调用 mf_digest_control，action=flush）\n"
+                "请先向用户确认：若要发的是【发送队列】的全部积压，得到明确确认后再调用本工具并传 confirm=true；"
+                "若用户指的是汇总池，请改用 mf_digest_control。"
+            )
+        was_paused = self._queue_paused
+        self._start_queue_flush()
+        tail = "（已自动解除暂停）" if was_paused else ""
+        return f"已触发立即排空：共 {n} 条积压消息将绕过间隔节流逐条发出{tail}。"
+
+    @filter.llm_tool("mf_queue_control")
+    async def llm_mf_queue_control(self, event: AstrMessageEvent, action: str) -> str:
+        """控制发送队列：暂停消费、恢复消费或清空积压。
+
+        当用户要求暂停队列、恢复队列、清空/丢弃队列积压时调用。
+
+        Args:
+            action (string): 操作类型，必须是三者之一：'pause'（暂停队列消费）、'resume'（恢复队列消费）、'clear'（清空积压队列并清理媒体缓存）。
+        """
+        denied = self._llm_require_admin(event, "控制发送队列")
+        if denied:
+            return denied
+        act = (action or "").strip().lower()
+        if act == "pause":
+            if self._queue_paused:
+                return "发送队列已处于暂停状态。"
+            self._queue_paused = True
+            return f"已暂停发送队列，当前积压 {self._queue_total_size()} 条暂不发送。"
+        if act == "resume":
+            if not self._queue_paused:
+                return "发送队列未处于暂停状态。"
+            self._queue_paused = False
+            self._queue_wake.set()
+            return f"已恢复发送队列，继续发送积压的 {self._queue_total_size()} 条消息。"
+        if act == "clear":
+            n, cache_deleted = self._clear_queue_now()
+            extra = f"，并清理 {cache_deleted} 个媒体缓存文件" if cache_deleted is not None else ""
+            return f"已清空发送队列，丢弃 {n} 条积压消息{extra}。"
+        return "参数 action 无效，只能是 pause / resume / clear。"
+
+    @filter.llm_tool("mf_digest_status")
+    async def llm_mf_digest_status(self, event: AstrMessageEvent) -> str:
+        """查看定时汇总池状态：总开关、默认周期、合并门槛、待发条数与各汇总池情况。
+
+        当用户询问定时汇总/汇总池的状态、攒了多少条、下一轮什么时候发时调用。只读，不修改状态。
+        """
+        return self._digest_status_text()
+
+    @filter.llm_tool("mf_digest_control")
+    async def llm_mf_digest_control(self, event: AstrMessageEvent, action: str) -> str:
+        """控制定时汇总池：立即把攒下的消息发出去，或清空丢弃。
+
+        当用户说“把汇总池/攒着的消息现在发出来（不等周期到点）”时用 'flush'；
+        当用户说“清空/丢弃还没发的汇总消息”时用 'clear'。
+        【优先原则】已开启定时汇总时，用户笼统说“把队列/攒的消息发出来”应优先用本工具发汇总池，
+        而不是 mf_queue_flush（发送队列）。两者的区别先跟用户讲清楚再动手。
+
+        Args:
+            action (string): 操作类型：'flush'（立即发送各汇总池攒下的消息）、'clear'（清空各汇总池、丢弃待发消息）。
+        """
+        denied = self._llm_require_admin(event, "操作定时汇总池")
+        if denied:
+            return denied
+        act = (action or "").strip().lower()
+        if act == "flush":
+            total = self._digest_total_count()
+            if total <= 0:
+                return "定时汇总池当前没有攒下的消息，无需发送。"
+            done, skipped = await _digest._digest_flush_all(self)
+            rest = self._digest_total_count()
+            lines = [f"已立即发送 {done} 个汇总池（共 {total} 条消息入队发送）。"]
+            if skipped:
+                lines.append(f"{skipped} 个池子正在发送中，已跳过，稍后自动完成。")
+            if rest:
+                lines.append(f"仍有 {rest} 条未发出（发送失败，保留到下一轮重试）。")
+            return "\n".join(lines)
+        if act == "clear":
+            n = self._digest_clear()
+            return f"已清空定时汇总池，丢弃 {n} 条待发消息。"
+        return "参数 action 无效，只能是 flush / clear。"
+
+    @filter.llm_tool("mf_rules_list")
+    async def llm_mf_rules_list(self, event: AstrMessageEvent, scope: str = "current") -> str:
+        """查看转发规则列表，可只看当前会话的规则或全部规则。
+
+        当用户询问有哪些转发规则、当前有哪些规则、规则状态时调用。
+
+        Args:
+            scope (string): 'current'（默认，只看当前会话相关的规则）或 'all'（列出全部规则）。
+        """
+        show_all = (scope or "").strip().lower() in ("all", "全部")
+        current_umo = str(event.unified_msg_origin)
+        return self._rules_view_text(current_umo, show_all=show_all)
+
+    @filter.llm_tool("mf_rule_toggle")
+    async def llm_mf_rule_toggle(self, event: AstrMessageEvent, rule_id: str) -> str:
+        """启用或停用一条转发规则（按规则编号切换其启用状态）。
+
+        当用户要求启用/停用某条转发规则时调用；规则编号来自规则列表。
+
+        Args:
+            rule_id (string): 规则编号，1 开始的整数（以 mf_rules_list 显示的编号为准）。
+        """
+        denied = self._llm_require_admin(event, "启用/停用转发规则")
+        if denied:
+            return denied
+        rid = str(rule_id or "").strip()
+        if not rid:
+            return "请提供要启用/停用的规则编号，可先用 mf_rules_list 查看规则列表。"
+        msg = self._toggle_rule_field(rid, "enabled", "已启用", "已停用")
+        if msg is None:
+            return f"规则 #{rid} 不存在，请用 mf_rules_list 查看有效编号。"
+        return msg
+
+    @filter.llm_tool("mf_rule_delete")
+    async def llm_mf_rule_delete(self, event: AstrMessageEvent, rule_id: str) -> str:
+        """删除一条转发规则（按规则编号）。
+
+        当用户明确要求删除某条转发规则时调用；删除不可恢复，编号来自规则列表。
+
+        Args:
+            rule_id (string): 要删除的规则编号，1 开始的整数。
+        """
+        denied = self._llm_require_admin(event, "删除转发规则")
+        if denied:
+            return denied
+        rid = str(rule_id or "").strip()
+        if not rid:
+            return "请提供要删除的规则编号，可先用 mf_rules_list 查看规则列表。"
+        rules, idx, rule = self._get_rule(rid)
+        if rule is None:
+            return f"规则 #{rid} 不存在，请用 mf_rules_list 查看有效编号。"
+        removed = rules.pop(idx)
+        self.config["rules"] = rules
+        self.config.save_config()
+        return f"已删除规则 #{rid}（{self._rule_name(removed)}）。"
 
     async def terminate(self):
         if self._queue_worker_task is not None:
