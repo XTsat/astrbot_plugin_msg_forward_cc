@@ -119,6 +119,9 @@ def _queue_due_at(self, bucket_key: str, q) -> float:
     per_message 只看条目自身的计划时刻（到达 + 间隔；重启恢复的条目记 0＝立即可发），
     不跟上一条是否发完 / 是否过了间隔挂钩；其余模式用桶级 _rule_next_send
     （上一条开始 / 完成时间 + 间隔），没有记录就是 0＝立即可发。"""
+    if getattr(self, "_queue_flush_force", False):
+        # 「立即排空」期间忽略一切间隔节流：flush 就是要绕过节奏模式一次发完积压
+        return 0.0
     if self._queue_pacing_mode() == "per_message":
         head_due = getattr(q, "head_due", None)
         return head_due() if callable(head_due) else 0.0
@@ -209,6 +212,156 @@ def _queue_rule_table_lines(self) -> list:
     if not has_rule:
         lines.append("  （无规则启用队列或设置独立长度上限，全部立即转发）")
     return lines
+
+
+def _queue_status_text(self) -> str:
+    """生成发送队列完整状态文本（含总开关/消费状态/配置 + 各规则队列表格）。
+
+    供 /mf queue status 命令与 LLM 工具 msg_forward 复用，避免两处文案漂移。"""
+    enabled = bool(self._conf_get("queue_enabled", True))
+    default_qi = int(self._conf_get("default_queue_interval_seconds", 0) or 0)
+    max_size = int(self._conf_get("queue_max_size", 0) or 0)
+    retention = int(self._conf_get("queue_media_retention_hours", 0) or 0)
+    if retention <= 0:
+        retention = 24
+    pending = self._queue_total_size()
+
+    lines = [
+        "📋 发送队列状态：",
+        f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
+        f"  消费状态：{'⏸️ 已暂停' if self._queue_paused else '▶️ 运行中'}",
+        f"  默认间隔：{'⏳' + str(default_qi) + 's' if default_qi > 0 else '关闭'}",
+        f"  队列总上限：{'无限制' if max_size <= 0 else str(max_size) + ' 条'}",
+        f"  媒体本地化：{self._queue_localize_label()}",
+        f"  节奏模式：{self._queue_pacing_label()}",
+        f"  媒体缓存保留：{retention} 小时",
+        f"  当前积压：{pending} 条",
+    ]
+    if not enabled:
+        # 只在确实有规则设了间隔时才提示，否则开关关着也是正常状态
+        queued_rules = sum(
+            1
+            for r in self.config.get("rules", [])
+            if isinstance(r, dict) and self._queue_interval_for(r) > 0
+        )
+        if queued_rules:
+            lines.append(
+                f"  ⚠️ 总开关已停用，{queued_rules} 条设置了间隔的规则正在立即转发"
+                f"（/mf queue on 恢复队列）"
+            )
+        else:
+            lines.append("  ⛔ 总开关已停用，所有规则立即转发")
+    if self._queue_paused:
+        lines.append("  ⚠️ 队列已暂停，积压消息暂不发送（/mf queue resume 恢复）")
+    lines.append("\n📋 各规则队列（间隔 / 长度上限 / 当前积压）：")
+    lines.extend(self._queue_rule_table_lines())
+    lines.append(
+        "\n提示：下表规则已进入队列模式，其冷却 ❄ 会被跳过（队列间隔本身已在限流），"
+        "/mf list 中以 ❄失效(队列中) 标记"
+    )
+    lines.append(
+        "\n用法：/mf queue maxsize <条数>（或 default <条数>）设总上限；"
+        "/mf queue maxsize <编号> <条数|inherit> 设规则级长度上限"
+    )
+    return "\n".join(lines)
+
+
+def _queue_flush_needs_confirm(self) -> bool:
+    """发送队列「立即排空」是否需要二次确认：定时汇总（队列池）已启用时为 True。
+
+    「发送队列」与「定时汇总池」都常被口语称作「队列」，开启汇总后直接排空发送队列
+    容易误把普通积压一次性刷出去，因此要求先确认一次再发。"""
+    try:
+        return self._conf_bool("digest_enabled", True)
+    except Exception:
+        return True
+
+
+def _start_queue_flush(self) -> int:
+    """触发「立即排空」：绕过队列间隔节流，让 worker 尽快把当前积压逐条全部发出。
+
+    只负责点火与返回当前积压条数，不阻塞等待发送完成（媒体下载/发送可能较慢，
+    LLM 工具有 30s 调用超时，不能同步等）。真正排空由 _queue_flush_guard 收尾：
+    队列空了就把 _queue_flush_force 复位，恢复正常节奏模式。
+    返回触发时的积压条数（0 表示无需排空）。"""
+    n = self._queue_total_size()
+    if n <= 0:
+        return 0
+    # flush 的语义是「现在就把这些发出去」，暂停中则顺带解除暂停
+    if self._queue_paused:
+        self._queue_paused = False
+    self._queue_flush_force = True
+    # 清掉已有的桶级下次发送时刻，避免首次派发仍被旧时刻挡住
+    for k in list(self._rule_next_send.keys()):
+        self._rule_next_send[k] = 0.0
+    self._queue_wake.set()
+    # 上一次 guard 若还在跑（还没排空完就又 flush），让它继续跑即可，不重复起任务
+    task = getattr(self, "_queue_flush_guard_task", None)
+    if task is None or task.done():
+        self._queue_flush_guard_task = asyncio.create_task(self._queue_flush_guard())
+    return n
+
+
+async def _queue_flush_guard(self) -> None:
+    """等发送队列彻底排空后复位 _queue_flush_force，让队列恢复正常间隔节奏。
+
+    最长等待 10 分钟：万一某条消息卡死，不能让它把 force 永久挂着（否则之后
+    所有新消息都会绕过间隔节流）。"""
+    deadline = time.monotonic() + 600
+    try:
+        while self._queue_total_size() > 0 or any(
+            self._has_live_queue_task(k) for k in list(self._rule_queues.keys())
+        ):
+            if time.monotonic() > deadline:
+                logger.warning(
+                    "[astrbot_plugin_msg_forward_cc] 发送队列立即排空超时（10 分钟），"
+                    "提前恢复间隔节奏"
+                )
+                break
+            await asyncio.sleep(0.2)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(
+            f"❌ [astrbot_plugin_msg_forward_cc] 队列立即排空收尾异常: {e!r}"
+        )
+    finally:
+        self._queue_flush_force = False
+        self._queue_wake.set()
+        logger.info("[astrbot_plugin_msg_forward_cc] 发送队列立即排空已完成")
+
+
+def _clear_queue_now(self) -> tuple[int, int | None]:
+    """清空发送队列全部积压并清理媒体缓存。
+
+    返回 (丢弃条数, 删除的缓存文件数或 None)。供 /mf queue clear 与 LLM 工具复用。
+    先取消在途发送，避免清空后旧条目又被发出。"""
+    n = self._queue_total_size()
+    # 先取消在途发送，避免清空后又把旧条目发出去
+    for tasks in list(self._queue_tasks.values()):
+        for task in list(tasks):
+            task.cancel()
+    self._queue_tasks.clear()
+    for q in self._rule_queues.values():
+        while not q.empty():
+            try:
+                q.get_nowait()
+                q.task_done()
+            except asyncio.QueueEmpty:
+                break
+    self._rule_queues.clear()
+    # 队列已空，按规则归集的积压计数与下次发送记录一并清零
+    self._queue_rule_counts = {}
+    self._rule_next_send.clear()
+    # 唤醒 worker 及时重算（它可能正睡在某规则的等待时刻上）
+    self._queue_wake.set()
+    # 同步清空磁盘持久化队列
+    try:
+        self._save_persisted_queue([])
+    except Exception:
+        pass
+    cache_deleted = self._clear_media_cache()
+    return n, cache_deleted
 
 
 def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,

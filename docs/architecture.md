@@ -17,7 +17,7 @@
 | `core/filters.py` | 关键词过滤、用户黑白名单 |
 | `core/chain.py` | 消息链清洗（@ / File）、@ 透传平台、`_schema_default` |
 | `core/serialize.py` | 队列消息链序列化 / 反序列化 |
-| `core/queue.py` | `_PacedQueue`、三种发送节奏、超时重试、`_send_with_timeout_retry` |
+| `core/queue.py` | `_PacedQueue`、三种发送节奏、超时重试、`_send_with_timeout_retry`、立即排空（`_start_queue_flush` / `_queue_flush_guard`） |
 | `core/digest.py` | 定时汇总（定时队列池）：汇总池入池 / 落盘 / 恢复、到点合并成合并转发（`_ForwardNodes`，支持节点内嵌套记录）或逐条发送 |
 | `core/store.py` | `MsgForwardStore`（pending.json） |
 | `core/forward.py` | 合并转发展开与重建、卡片解析、节点序列化、头像反查 |
@@ -116,7 +116,7 @@
 
 ## 插件主体 `MsgForward(star.Star)` 生命周期
 
-- `__init__(self, context, config)`：初始化 data_dir（`StarTools.get_data_dir("msg_forward_cc")`）、`pending_file` / `queue_file`、媒体缓存目录、内存冷却表 `_cooldowns`（key = `source_umo|target_umo` → 结束时间戳）、冷却失效告警去重集合 `_cooldown_warned`、发送队列 `_send_queue`（asyncio.Queue）与按规则积压计数 `_queue_rule_counts`、每个队列桶在途的发送任务 `_queue_tasks`、worker/清理任务句柄、暂停标志 `_queue_paused`、同一来源会话的转发顺序锁 `_forward_order_locks` 与引用计数 `_forward_order_lock_refs`（见 6.5）；随后执行 `_migrate_legacy_umo_lists()`（旧版 list 格式 UMO 字段 → 每行一条 text，修复 WebUI 校验失败，仅在有 list 值时迁移并保存）、`_migrate_config_groups()`（旧分组 `media` / `at` / `platform` 的存量值搬进 `enhance`）、`_migrate_forward_mode()`（旧「原生转发 / 卡片重建」两开关折算成三态 `forward_send_mode`）、`_migrate_forward_layers()`（旧「再展开层数」`forward_max_depth` 折算成「总层数」`forward_total_layers`，+1）与 `_migrate_queue_pacing_mode()`（已移除的 `independent` / `split` 折算成 `per_message` 并保存）
+- `__init__(self, context, config)`：初始化 data_dir（`StarTools.get_data_dir("msg_forward_cc")`）、`pending_file` / `queue_file`、媒体缓存目录、内存冷却表 `_cooldowns`（key = `source_umo|target_umo` → 结束时间戳）、冷却失效告警去重集合 `_cooldown_warned`、发送队列 `_send_queue`（asyncio.Queue）与按规则积压计数 `_queue_rule_counts`、每个队列桶在途的发送任务 `_queue_tasks`、worker/清理任务句柄、暂停标志 `_queue_paused`、立即排空标志 `_queue_flush_force` 与收尾任务 `_queue_flush_guard_task`、同一来源会话的转发顺序锁 `_forward_order_locks` 与引用计数 `_forward_order_lock_refs`（见 6.5）；随后执行 `_migrate_legacy_umo_lists()`（旧版 list 格式 UMO 字段 → 每行一条 text，修复 WebUI 校验失败，仅在有 list 值时迁移并保存）、`_migrate_config_groups()`（旧分组 `media` / `at` / `platform` 的存量值搬进 `enhance`）、`_migrate_forward_mode()`（旧「原生转发 / 卡片重建」两开关折算成三态 `forward_send_mode`）、`_migrate_forward_layers()`（旧「再展开层数」`forward_max_depth` 折算成「总层数」`forward_total_layers`，+1）与 `_migrate_queue_pacing_mode()`（已移除的 `independent` / `split` 折算成 `per_message` 并保存）
 - `initialize()`：恢复持久化队列（`_restore_persisted_queue`）→ 启动队列 worker → 恢复定时汇总池（`_digest_restore`）→ 启动汇总 worker（`_digest_worker`）→ 启动时清理媒体缓存 → 启动每小时定期清理任务
 - `terminate()`：取消 worker 与清理任务
 
@@ -154,5 +154,6 @@
 - 合并转发节点的内容形态：节点内容只能是「纯嵌套 node 数组」或「普通消息段数组」，同一节点里混排文本与嵌套记录无法表达（`_component_to_onebot_segment` 会把嵌套记录降级为文本占位）；节点内媒体仍由 `_component_to_onebot_segment` 转 base64 内嵌
 - 合并转发节点内媒体：直接发送由 AstrBot `Node.to_dict()` 转 base64 内嵌；队列模式由 `_prepare_chain_for_queue` 递归本地化，发送前 `_prepare_chain_for_media_urls` 递归注册文件服务 URL
 - `/mf queue pause` 暂停 worker 消费（`_queue_paused`），持久化条目不被删除；`resume` 恢复
+- `/mf queue flush` 绕过队列间隔节流立即排空：`_start_queue_flush` 置 `_queue_flush_force` 让 worker 无视节奏模式一次发完积压，后台 `_queue_flush_guard` 在排空后（最长 10 分钟兜底）复位；暂停中会先自动恢复。排空是异步的，命令立即返回受理结果。`_queue_flush_needs_confirm`（`digest_enabled` 为真时）要求先 `flush` 提示、再 `flush confirm` 二次确认，避免与「发汇总池」混淆把发送队列一次刷爆；LLM 工具 `mf_queue_flush` 对应 `confirm` 参数
 - 媒体缓存清理：启动时全清 + 每小时按保留时长清理；`queue clear` 立即清空（积压 + 媒体 + 持久化）
 - 自定义下载器把媒体写入媒体缓存目录（`media/` 或系统临时目录兜底），与 AstrBot 自身临时文件行为一致

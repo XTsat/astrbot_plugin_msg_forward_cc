@@ -113,6 +113,7 @@
 | `mf queue set <编号> <秒>` | 设置规则级队列间隔（0=关闭该规则队列） |
 | `mf queue set <编号> inherit` | 重置为继承全局默认 |
 | `mf queue clear` | 清空积压队列并清理媒体缓存 |
+| `mf queue flush` / `mf queue flush confirm` | 立即把发送队列积压全部发出（绕过队列间隔）；开启定时汇总时需先 `flush` 看提示、再 `flush confirm` 二次确认 |
 | `mf queue pause` / `mf queue resume` | 暂停 / 恢复队列消费 |
 
 ### 定时汇总（定时队列池）

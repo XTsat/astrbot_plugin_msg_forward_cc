@@ -134,6 +134,8 @@ def make_plugin(conf: dict, ctx: FakeCtx | None = None) -> m.MsgForward:
     p._rule_queues = {}
     p._rule_next_send = {}
     p._queue_paused = False
+    p._queue_flush_force = False
+    p._queue_flush_guard_task = None
     # 定时汇总（定时队列池）：池容器 / 唤醒事件 / 在途集合 / 告警去重
     p._digest_pool_store = {}
     p._digest_wake = asyncio.Event()

@@ -76,6 +76,10 @@ class MsgForward(star.Star):
         self._digest_warned: set = set()
         # 队列暂停标志：pause 后 worker 停止消费（积压消息暂不发送），resume 恢复
         self._queue_paused: bool = False
+        # 「立即排空」标志：flush 期间置 True，让 worker 忽略间隔节流把积压一次发完；
+        # 由后台 _queue_flush_guard 在队列排空后复位
+        self._queue_flush_force: bool = False
+        self._queue_flush_guard_task: asyncio.Task | None = None
         # 同一来源会话的转发顺序锁（见 forward_message）：AstrBot 为每条事件单独起
         # task 并发处理，聊天记录展开 / 媒体本地化较慢，后到的消息会先入队、先发送。
         # 引用计数归零时回收锁对象，避免长期运行下按来源无限增长。
@@ -242,6 +246,7 @@ class MsgForward(star.Star):
             "│   ├── queue retention <小时>: 队列媒体缓存保留时长（0=默认24小时）\n"
             "│   ├── queue set <编号> <秒>: 设置某条规则队列间隔（0=关闭该规则队列）\n"
             "│   ├── queue set <编号> inherit: 重置为继承全局默认\n"
+            "│   ├── queue flush [confirm]: 立即把发送队列积压全部发出（绕过间隔；开启汇总池时需再加 confirm）\n"
             "│   ├── queue clear: 清空积压队列与媒体缓存\n"
             "│   └── queue pause / queue resume: 暂停/恢复队列消费\n"
             "└── help: 显示此帮助\n\n"
@@ -862,52 +867,7 @@ class MsgForward(star.Star):
     @queue.command("status")
     async def cmd_queue_status(self, event: AstrMessageEvent):
         """查看发送队列状态与配置"""
-        enabled = bool(self._conf_get("queue_enabled", True))
-        default_qi = int(self._conf_get("default_queue_interval_seconds", 0) or 0)
-        max_size = int(self._conf_get("queue_max_size", 0) or 0)
-        retention = int(self._conf_get("queue_media_retention_hours", 0) or 0)
-        if retention <= 0:
-            retention = 24
-        pending = self._queue_total_size()
-
-        lines = [
-            "📋 发送队列状态：",
-            f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
-            f"  消费状态：{'⏸️ 已暂停' if self._queue_paused else '▶️ 运行中'}",
-            f"  默认间隔：{'⏳' + str(default_qi) + 's' if default_qi > 0 else '关闭'}",
-            f"  队列总上限：{'无限制' if max_size <= 0 else str(max_size) + ' 条'}",
-            f"  媒体本地化：{self._queue_localize_label()}",
-            f"  节奏模式：{self._queue_pacing_label()}",
-            f"  媒体缓存保留：{retention} 小时",
-            f"  当前积压：{pending} 条",
-        ]
-        if not enabled:
-            # 只在确实有规则设了间隔时才提示，否则开关关着也是正常状态
-            queued_rules = sum(
-                1
-                for r in self.config.get("rules", [])
-                if isinstance(r, dict) and self._queue_interval_for(r) > 0
-            )
-            if queued_rules:
-                lines.append(
-                    f"  ⚠️ 总开关已停用，{queued_rules} 条设置了间隔的规则正在立即转发"
-                    f"（/mf queue on 恢复队列）"
-                )
-            else:
-                lines.append("  ⛔ 总开关已停用，所有规则立即转发")
-        if self._queue_paused:
-            lines.append("  ⚠️ 队列已暂停，积压消息暂不发送（/mf queue resume 恢复）")
-        lines.append("\n📋 各规则队列（间隔 / 长度上限 / 当前积压）：")
-        lines.extend(self._queue_rule_table_lines())
-        lines.append(
-            "\n提示：下表规则已进入队列模式，其冷却 ❄ 会被跳过（队列间隔本身已在限流），"
-            "/mf list 中以 ❄失效(队列中) 标记"
-        )
-        lines.append(
-            "\n用法：/mf queue maxsize <条数>（或 default <条数>）设总上限；"
-            "/mf queue maxsize <编号> <条数|inherit> 设规则级长度上限"
-        )
-        yield event.plain_result("\n".join(lines))
+        yield event.plain_result(self._queue_status_text())
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @queue.command("on")
@@ -1090,31 +1050,7 @@ class MsgForward(star.Star):
     @queue.command("clear")
     async def cmd_queue_clear(self, event: AstrMessageEvent):
         """清空当前积压的发送队列，并清理队列媒体缓存"""
-        n = self._queue_total_size()
-        # 先取消在途发送，避免清空后又把旧条目发出去
-        for tasks in list(self._queue_tasks.values()):
-            for task in list(tasks):
-                task.cancel()
-        self._queue_tasks.clear()
-        for q in self._rule_queues.values():
-            while not q.empty():
-                try:
-                    q.get_nowait()
-                    q.task_done()
-                except asyncio.QueueEmpty:
-                    break
-        self._rule_queues.clear()
-        # 队列已空，按规则归集的积压计数与下次发送记录一并清零
-        self._queue_rule_counts = {}
-        self._rule_next_send.clear()
-        # 唤醒 worker 及时重算（它可能正睡在某规则的等待时刻上）
-        self._queue_wake.set()
-        # 同步清空磁盘持久化队列
-        try:
-            self._save_persisted_queue([])
-        except Exception:
-            pass
-        cache_deleted = self._clear_media_cache()
+        n, cache_deleted = self._clear_queue_now()
         msg = f"🗑️ 已清空发送队列（丢弃 {n} 条积压消息）"
         if cache_deleted is not None:
             msg += f"\n🧹 已清理 {cache_deleted} 个队列媒体缓存文件"
@@ -1141,6 +1077,37 @@ class MsgForward(star.Star):
         # 唤醒 worker：它可能正睡在等待条目的唤醒事件上（见 _queue_worker）
         self._queue_wake.set()
         yield event.plain_result(f"▶️ 发送队列已恢复（继续发送积压的 {self._queue_total_size()} 条消息）")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @queue.command("flush")
+    async def cmd_queue_flush(self, event: AstrMessageEvent, arg: str = ""):
+        """立即把发送队列积压全部发出（绕过队列间隔节流，一次排空）
+
+        与 digest flush 不同：digest flush 发的是定时汇总池，这里发的是发送队列。
+        采用后台异步排空，命令立即返回受理结果，不必等发送完成。
+
+        当「定时汇总（队列池）」已启用时，为防止把普通队列误当成汇总池一次刷爆，
+        首次调用只提示确认，需再发 `/mf queue flush confirm` 才真正排空。"""
+        n = self._queue_total_size()
+        if n <= 0:
+            yield event.plain_result("📭 发送队列当前没有积压，无需发送")
+            return
+        confirm = (arg or "").strip().lower() in ("confirm", "yes", "y", "确认", "--yes", "-y")
+        if self._queue_flush_needs_confirm() and not confirm:
+            m = self._digest_total_count()
+            yield event.plain_result(
+                "⚠️ 已开启定时汇总（队列池），请先区分要发哪个：\n"
+                f"  · 发送队列积压 {n} 条 —— 立即全部发出会把它们一次性刷出去\n"
+                f"  · 定时汇总池攒了 {m} 条 —— 想提前发它请用 /mf digest flush\n"
+                f"确认要把【发送队列】的 {n} 条立即全部发出，请回复 /mf queue flush confirm"
+            )
+            return
+        was_paused = self._queue_paused
+        self._start_queue_flush()
+        pause_note = "（已自动解除暂停）" if was_paused else ""
+        yield event.plain_result(
+            f"📤 已触发立即排空：共 {n} 条积压消息将绕过间隔节流逐条发出{pause_note}"
+        )
 
     @mf.group("digest")
     def digest(self):
@@ -1724,6 +1691,21 @@ class MsgForward(star.Star):
     def _queue_rule_table_lines(self) -> list:
         return _queue._queue_rule_table_lines(self)
 
+    def _queue_status_text(self) -> str:
+        return _queue._queue_status_text(self)
+
+    def _start_queue_flush(self) -> int:
+        return _queue._start_queue_flush(self)
+
+    def _queue_flush_needs_confirm(self) -> bool:
+        return _queue._queue_flush_needs_confirm(self)
+
+    def _clear_queue_now(self) -> tuple[int, int | None]:
+        return _queue._clear_queue_now(self)
+
+    async def _queue_flush_guard(self) -> None:
+        return await _queue._queue_flush_guard(self)
+
     def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None):
         return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, native_forward, card_rebuilt_chain, arrived_at)
 
@@ -1877,6 +1859,8 @@ class MsgForward(star.Star):
             for task in list(tasks):
                 task.cancel()
         self._queue_tasks.clear()
+        if getattr(self, "_queue_flush_guard_task", None) is not None:
+            self._queue_flush_guard_task.cancel()
         if self._digest_worker_task is not None:
             self._digest_worker_task.cancel()
         if self._cleanup_task is not None:
