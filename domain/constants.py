@@ -169,6 +169,11 @@ _SEND_TIMEOUT_RETRY_DELAY = 3.0
 _SEND_TIMEOUT_MAX_RETRIES = 2
 
 
+# 发送队列「立即排空」二次发送确认的有效窗口（秒）：第一次只提示，
+# 该窗口内再次发送同一命令（或再次调用工具）才真正排空，避免与「发汇总池」混淆后一次刷爆
+_QUEUE_FLUSH_CONFIRM_WINDOW = 60.0
+
+
 _QQ_TARGET_PLATFORMS = {
     "aiocqhttp", "qq_official", "qq_official_webhook",
     "onebot", "napcat", "llonebot", "lagrange",

@@ -45,7 +45,7 @@
 | `mf queue set <编号> <秒>` | 管理员 | 设置某规则队列间隔（0=关闭该规则队列） |
 | `mf queue set <编号> inherit` | 管理员 | 重置为继承全局默认 |
 | `mf queue clear` | 管理员 | 清空积压队列与媒体缓存 |
-| `mf queue flush` / `mf queue flush confirm` | 管理员 | 立即把发送队列积压全部发出（绕过队列间隔节流，一次排空；后台异步发送）。开启定时汇总时首次只提示，需 `confirm` 二次确认 |
+| `mf queue flush` | 管理员 | 立即把发送队列积压全部发出（绕过队列间隔节流，一次排空；后台异步发送）。开启定时汇总时首次只提示，60 秒内再发一次才执行 |
 | `mf queue pause` / `resume` | 管理员 | 暂停/恢复队列消费 |
 | `mf digest status` | 管理员 | 查看定时汇总状态：总开关/默认周期/合并门槛/待发条数 + 各汇总池（规则/目标/攒下的条数/下一轮）表格 |
 | `mf digest on` / `off` | 管理员 | 定时汇总总开关（关闭后新消息走普通流程，已攒下的仍按周期发出） |
@@ -76,7 +76,7 @@
 | `mf_queue_status` | 全部 | 查看发送队列状态与积压 |
 | `mf_digest_status` | 全部 | 查看定时汇总池状态 |
 | `mf_rules_list` | 全部 | 查看规则列表（`scope=current/all`） |
-| `mf_queue_flush` | 管理员 | 立即把发送队列积压全部发出（绕过间隔节流）；开启汇总池时须 `confirm=true` |
+| `mf_queue_flush` | 管理员 | 立即把发送队列积压全部发出（绕过间隔节流）；开启汇总池时第一次返回确认提示，用户再确认后再次调用才执行 |
 | `mf_queue_control` | 管理员 | 发送队列 `pause` / `resume` / `clear` |
 | `mf_digest_control` | 管理员 | 定时汇总池 `flush` / `clear` |
 | `mf_rule_toggle` | 管理员 | 启用/停用指定编号的规则 |

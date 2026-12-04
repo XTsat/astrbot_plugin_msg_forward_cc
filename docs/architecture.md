@@ -154,6 +154,6 @@
 - 合并转发节点的内容形态：节点内容只能是「纯嵌套 node 数组」或「普通消息段数组」，同一节点里混排文本与嵌套记录无法表达（`_component_to_onebot_segment` 会把嵌套记录降级为文本占位）；节点内媒体仍由 `_component_to_onebot_segment` 转 base64 内嵌
 - 合并转发节点内媒体：直接发送由 AstrBot `Node.to_dict()` 转 base64 内嵌；队列模式由 `_prepare_chain_for_queue` 递归本地化，发送前 `_prepare_chain_for_media_urls` 递归注册文件服务 URL
 - `/mf queue pause` 暂停 worker 消费（`_queue_paused`），持久化条目不被删除；`resume` 恢复
-- `/mf queue flush` 绕过队列间隔节流立即排空：`_start_queue_flush` 置 `_queue_flush_force` 让 worker 无视节奏模式一次发完积压，后台 `_queue_flush_guard` 在排空后（最长 10 分钟兜底）复位；暂停中会先自动恢复。排空是异步的，命令立即返回受理结果。`_queue_flush_needs_confirm`（`digest_enabled` 为真时）要求先 `flush` 提示、再 `flush confirm` 二次确认，避免与「发汇总池」混淆把发送队列一次刷爆；LLM 工具 `mf_queue_flush` 对应 `confirm` 参数
+- `/mf queue flush` 绕过队列间隔节流立即排空：`_start_queue_flush` 置 `_queue_flush_force` 让 worker 无视节奏模式一次发完积压，后台 `_queue_flush_guard` 在排空后（最长 10 分钟兜底）复位；暂停中会先自动恢复。排空是异步的，命令立即返回受理结果。`_queue_flush_needs_confirm` / `_queue_flush_should_execute`（`digest_enabled` 为真时）要求第一次只提示、在 `_QUEUE_FLUSH_CONFIRM_WINDOW`（60 秒）内再次发送同一命令 / 再次调用工具才真正排空，避免与「发汇总池」混淆把发送队列一次刷爆
 - 媒体缓存清理：启动时全清 + 每小时按保留时长清理；`queue clear` 立即清空（积压 + 媒体 + 持久化）
 - 自定义下载器把媒体写入媒体缓存目录（`media/` 或系统临时目录兜底），与 AstrBot 自身临时文件行为一致

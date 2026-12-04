@@ -27,6 +27,7 @@ def _plugin(mode: str = "start", interval: int = 3600, digest_enabled: bool = Fa
     p._queue_paused = False
     p._queue_flush_force = False
     p._queue_flush_guard_task = None
+    p._queue_flush_pending_at = None
     p.queue_file = None
     p._queue_tasks = {}
     return p
@@ -98,11 +99,11 @@ class TestLlmTools:
     async def test_tool_flush_requires_confirm_when_digest_enabled(self):
         p = _plugin("start", digest_enabled=True)
         _enqueue(p, 2)
-        msg = await p.llm_mf_queue_flush(_Ev(True), confirm=False)
-        assert "定时汇总" in msg and "confirm=true" in msg
+        msg = await p.llm_mf_queue_flush(_Ev(True))
+        assert "定时汇总" in msg and "60 秒" in msg
         assert p._queue_flush_force is False
 
-        msg2 = await p.llm_mf_queue_flush(_Ev(True), confirm=True)
+        msg2 = await p.llm_mf_queue_flush(_Ev(True))
         assert "已触发立即排空" in msg2
         assert p._queue_flush_force is True
         if p._queue_flush_guard_task is not None:

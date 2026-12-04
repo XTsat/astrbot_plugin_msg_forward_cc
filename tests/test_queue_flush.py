@@ -27,6 +27,7 @@ def _plugin(mode: str = "start", interval: int = 3600, digest_enabled: bool = Fa
     p._queue_paused = False
     p._queue_flush_force = False
     p._queue_flush_guard_task = None
+    p._queue_flush_pending_at = None
     p.queue_file = None
     p._queue_tasks = {}
     return p
@@ -106,16 +107,16 @@ class TestQueueFlush:
         assert p._queue_total_size() == 0
 
     async def test_command_confirm_flow_when_digest_enabled(self):
-        """开启汇总池时，/mf queue flush 首次只提示，加 confirm 才真发。"""
+        """开启汇总池时，/mf queue flush 第一次只提示，再发一次才真发。"""
         p = _plugin("start", digest_enabled=True)
         _enqueue(p, 2)
         ev = FakeEvent([])
         first = "\n".join([str(x) async for x in p.cmd_queue_flush(ev)])
-        assert "定时汇总" in first and "confirm" in first
+        assert "定时汇总" in first and "再发送一次" in first
         assert p._queue_flush_force is False
         assert p._queue_total_size() == 2
 
-        second = "\n".join([str(x) async for x in p.cmd_queue_flush(ev, "confirm")])
+        second = "\n".join([str(x) async for x in p.cmd_queue_flush(ev)])
         assert "已触发立即排空" in second
         assert p._queue_flush_force is True
         if p._queue_flush_guard_task is not None:

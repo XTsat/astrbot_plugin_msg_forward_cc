@@ -80,6 +80,9 @@ class MsgForward(star.Star):
         # 由后台 _queue_flush_guard 在队列排空后复位
         self._queue_flush_force: bool = False
         self._queue_flush_guard_task: asyncio.Task | None = None
+        # 「二次发送确认」时间戳：汇总池启用时，第一次 flush 只登记待确认，
+        # 窗口内再发一次才真排空；None 表示没有待确认
+        self._queue_flush_pending_at: float | None = None
         # 同一来源会话的转发顺序锁（见 forward_message）：AstrBot 为每条事件单独起
         # task 并发处理，聊天记录展开 / 媒体本地化较慢，后到的消息会先入队、先发送。
         # 引用计数归零时回收锁对象，避免长期运行下按来源无限增长。
@@ -246,7 +249,7 @@ class MsgForward(star.Star):
             "│   ├── queue retention <小时>: 队列媒体缓存保留时长（0=默认24小时）\n"
             "│   ├── queue set <编号> <秒>: 设置某条规则队列间隔（0=关闭该规则队列）\n"
             "│   ├── queue set <编号> inherit: 重置为继承全局默认\n"
-            "│   ├── queue flush [confirm]: 立即把发送队列积压全部发出（绕过间隔；开启汇总池时需再加 confirm）\n"
+            "│   ├── queue flush: 立即把发送队列积压全部发出（绕过间隔；开启汇总池时需连发两次确认）\n"
             "│   ├── queue clear: 清空积压队列与媒体缓存\n"
             "│   └── queue pause / queue resume: 暂停/恢复队列消费\n"
             "└── help: 显示此帮助\n\n"
@@ -1069,26 +1072,26 @@ class MsgForward(star.Star):
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @queue.command("flush")
-    async def cmd_queue_flush(self, event: AstrMessageEvent, arg: str = ""):
+    async def cmd_queue_flush(self, event: AstrMessageEvent):
         """立即把发送队列积压全部发出（绕过队列间隔节流，一次排空）
 
         与 digest flush 不同：digest flush 发的是定时汇总池，这里发的是发送队列。
         采用后台异步排空，命令立即返回受理结果，不必等发送完成。
 
         当「定时汇总（队列池）」已启用时，为防止把普通队列误当成汇总池一次刷爆，
-        首次调用只提示确认，需再发 `/mf queue flush confirm` 才真正排空。"""
+        第一次发送只提示，需在 60 秒内再发送一次 `/mf queue flush` 才真正排空。"""
         n = self._queue_total_size()
         if n <= 0:
+            self._queue_flush_pending_at = None
             yield event.plain_result("📭 发送队列当前没有积压，无需发送")
             return
-        confirm = (arg or "").strip().lower() in ("confirm", "yes", "y", "确认", "--yes", "-y")
-        if self._queue_flush_needs_confirm() and not confirm:
+        if not self._queue_flush_should_execute():
             m = self._digest_total_count()
             yield event.plain_result(
                 "⚠️ 已开启定时汇总（队列池），请先区分要发哪个：\n"
                 f"  · 发送队列积压 {n} 条 —— 立即全部发出会把它们一次性刷出去\n"
                 f"  · 定时汇总池攒了 {m} 条 —— 想提前发它请用 /mf digest flush\n"
-                f"确认要把【发送队列】的 {n} 条立即全部发出，请回复 /mf queue flush confirm"
+                f"如确认要发【发送队列】的 {n} 条，请在 60 秒内再发送一次 /mf queue flush"
             )
             return
         was_paused = self._queue_paused
@@ -1658,6 +1661,9 @@ class MsgForward(star.Star):
     def _queue_flush_needs_confirm(self) -> bool:
         return _queue._queue_flush_needs_confirm(self)
 
+    def _queue_flush_should_execute(self) -> bool:
+        return _queue._queue_flush_should_execute(self)
+
     def _clear_queue_now(self) -> tuple[int, int | None]:
         return _queue._clear_queue_now(self)
 
@@ -1851,33 +1857,31 @@ class MsgForward(star.Star):
         return self._queue_status_text()
 
     @filter.llm_tool("mf_queue_flush")
-    async def llm_mf_queue_flush(self, event: AstrMessageEvent, confirm: bool = False) -> str:
+    async def llm_mf_queue_flush(self, event: AstrMessageEvent) -> str:
         """立即把发送队列里积压的消息全部发出去（绕过队列间隔节流，一次排空）。
 
         当用户明确要求把【发送队列】的积压“现在/立即发出来、别再等了”时调用。
         【重要】这是“发送队列”，不是“定时汇总池”。若用户只说“把队列/攒的消息发出来”
         且已开启定时汇总，应优先调用 mf_digest_control（action=flush）发汇总池；
         只有用户明确指发送队列、且要一次性全部刷出时才用本工具。
-        当定时汇总（队列池）已启用时，本工具不会直接发送，而是返回确认提示；得到用户
-        明确确认后，再带 confirm=true 重新调用才会真正排空。
-
-        Args:
-            confirm (boolean): 是否已获得用户对“把发送队列全部立即发出”的明确确认。默认 false；开启定时汇总时必须为 true 才执行。
+        当定时汇总（队列池）已启用时，第一次调用不会发送，只返回确认提示；等用户再次
+        表示要发同一件事时，再调用一次本工具（60 秒内有效）才会真正排空。不要自行重复调用。
         """
         denied = self._llm_require_admin(event, "立即排空发送队列")
         if denied:
             return denied
         n = self._queue_total_size()
         if n <= 0:
+            self._queue_flush_pending_at = None
             return "发送队列当前没有积压，无需发送。"
-        if self._queue_flush_needs_confirm() and not confirm:
+        if not self._queue_flush_should_execute():
             m = self._digest_total_count()
             return (
                 "⚠️ 已开启定时汇总（队列池），需要先区分要发哪个：\n"
                 f"· 发送队列积压 {n} 条（立即全部发出会一次性刷出这些消息）\n"
                 f"· 定时汇总池攒了 {m} 条（若用户想提前发攒下的消息，应调用 mf_digest_control，action=flush）\n"
-                "请先向用户确认：若要发的是【发送队列】的全部积压，得到明确确认后再调用本工具并传 confirm=true；"
-                "若用户指的是汇总池，请改用 mf_digest_control。"
+                "请把以上区分转达给用户并询问要发哪个。若用户确认要发【发送队列】的全部积压，"
+                "请让用户再明确回复一次，收到后再调用本工具（60 秒内有效）；不要自行重复调用。"
             )
         was_paused = self._queue_paused
         self._start_queue_flush()

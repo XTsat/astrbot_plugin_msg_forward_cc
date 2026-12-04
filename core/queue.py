@@ -7,7 +7,11 @@ from astrbot.api import logger
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
-from ..domain.constants import _SEND_TIMEOUT_MAX_RETRIES, _SEND_TIMEOUT_RETRY_DELAY
+from ..domain.constants import (
+    _QUEUE_FLUSH_CONFIRM_WINDOW,
+    _SEND_TIMEOUT_MAX_RETRIES,
+    _SEND_TIMEOUT_RETRY_DELAY,
+)
 from .serialize import _deserialize_chain, _serialize_chain
 from .forward import _expand_forward_components, _native_forward_message_id, _onebot_bot_of
 from ..utils.media import _get_media_cache_dir, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
@@ -277,6 +281,26 @@ def _queue_flush_needs_confirm(self) -> bool:
         return True
 
 
+def _queue_flush_should_execute(self) -> bool:
+    """发送队列立即排空的「二次发送确认」闸。
+
+    返回 True 表示本次可以执行；False 表示这是第一遍，已登记待确认，调用方应提示
+    用户再发一次（或再调用一次）。是否需要确认由 _queue_flush_needs_confirm 决定
+    （定时汇总/队列池已开启时）。待确认状态在 _QUEUE_FLUSH_CONFIRM_WINDOW 秒内有效，
+    超时后按第一遍重新计。"""
+    if not self._queue_flush_needs_confirm():
+        return True
+    pending_at = getattr(self, "_queue_flush_pending_at", None)
+    if (
+        pending_at is not None
+        and (time.monotonic() - pending_at) <= _QUEUE_FLUSH_CONFIRM_WINDOW
+    ):
+        self._queue_flush_pending_at = None
+        return True
+    self._queue_flush_pending_at = time.monotonic()
+    return False
+
+
 def _start_queue_flush(self) -> int:
     """触发「立即排空」：绕过队列间隔节流，让 worker 尽快把当前积压逐条全部发出。
 
@@ -287,6 +311,8 @@ def _start_queue_flush(self) -> int:
     n = self._queue_total_size()
     if n <= 0:
         return 0
+    # 一旦真正执行，待确认状态即作废（避免下次误沿用）
+    self._queue_flush_pending_at = None
     # flush 的语义是「现在就把这些发出去」，暂停中则顺带解除暂停
     if self._queue_paused:
         self._queue_paused = False
