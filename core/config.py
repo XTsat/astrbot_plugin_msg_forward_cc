@@ -87,6 +87,52 @@ def _migrate_config_groups(self):
         logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 配置分组迁移失败（不影响正常运行）：{e}")
 
 
+_DIGEST_SUBGROUP_KEYS = (
+    "digest_enabled",
+    "default_digest_interval_minutes",
+    "digest_merge_min_count",
+    "digest_summary_mode",
+    "digest_preserve_forward",
+)
+
+
+def _migrate_digest_subgroup(self) -> None:
+    """把旧位置（queue 组里平铺）的定时汇总设置搬进 queue.digest_settings 子组。
+
+    子组化后配置路径变化，不迁移的话用户这几项设置会静默回到默认值（比如把
+    「保留原有聊天记录」从开变回关）。旧位置必须继续留在 schema 里（标记 invisible），
+    否则 AstrBot 在插件初始化前就把值裁掉，这里读不到存量值。
+    只补新子组里仍是默认值的键，不覆盖用户已在新位置写过的值。"""
+    try:
+        queue = self.config.get("queue")
+        if not isinstance(queue, dict):
+            return
+        section = queue.get("digest_settings")
+        if not isinstance(section, dict):
+            section = {}
+        changed = False
+        for key in _DIGEST_SUBGROUP_KEYS:
+            if key not in queue:
+                continue
+            old_val = queue[key]
+            if old_val == _schema_default("queue", key):
+                # 旧位置是默认值 → 没有用户意图需要保留
+                continue
+            if key in section and section[key] != _schema_default("queue.digest_settings", key):
+                # 新位置已被用户改过 → 以新值为准
+                continue
+            section[key] = old_val
+            changed = True
+        if changed:
+            queue["digest_settings"] = section
+            self.config.save_config()
+            logger.info(
+                "✅ [astrbot_plugin_msg_forward_cc] 已将旧位置的定时汇总设置迁移到「定时汇总」子组"
+            )
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总子组迁移失败（不影响正常运行）：{e}")
+
+
 def _migrate_forward_mode(self) -> None:
     """把旧版「原生转发 / 卡片重建」两个布尔开关折算成三态 forward_send_mode。
 

@@ -79,12 +79,22 @@ def _schema_default(group: str, key: str, fallback=None):
             raw = schema_path.read_text("utf-8")
             schema = _json.loads(raw)
             cache: dict[str, object] = {}
+
+            def _walk(items: dict, prefix: str) -> None:
+                # 递归收集嵌套 object 子组的默认值，键形如 queue.digest_settings.digest_enabled
+                for k, v in items.items():
+                    if not isinstance(v, dict):
+                        continue
+                    if "default" in v:
+                        cache[prefix + k] = v["default"]
+                    sub = v.get("items")
+                    if isinstance(sub, dict):
+                        _walk(sub, prefix + k + ".")
+
             for gname, gnode in schema.items():
                 items = (gnode or {}).get("items") if isinstance(gnode, dict) else None
                 if isinstance(items, dict):
-                    for k, v in items.items():
-                        if isinstance(v, dict) and "default" in v:
-                            cache[f"{gname}.{k}"] = v["default"]
+                    _walk(items, f"{gname}.")
             _SCHEMA_DEFAULTS_CACHE = cache
         except Exception:
             _SCHEMA_DEFAULTS_CACHE = {}

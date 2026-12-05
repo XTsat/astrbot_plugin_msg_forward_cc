@@ -93,6 +93,8 @@ class MsgForward(star.Star):
         self._migrate_legacy_umo_lists()
         # 迁移旧分组：media / at / platform 已合并进 enhance
         self._migrate_config_groups()
+        # 迁移旧位置：定时汇总设置已收进 queue.digest_settings 子组
+        self._migrate_digest_subgroup()
         self._migrate_forward_mode()
         self._migrate_forward_layers()
         self._migrate_queue_pacing_mode()
@@ -114,6 +116,9 @@ class MsgForward(star.Star):
 
     def _migrate_config_groups(self):
         return _config._migrate_config_groups(self)
+
+    def _migrate_digest_subgroup(self):
+        return _config._migrate_digest_subgroup(self)
 
     def _migrate_forward_mode(self) -> None:
         return _config._migrate_forward_mode(self)
@@ -1578,16 +1583,16 @@ class MsgForward(star.Star):
         "queue_localize_media": ("queue", "queue_localize_media"),
         "queue_pacing_mode": ("queue", "queue_pacing_mode"),
         "queue_media_retention_hours": ("queue", "queue_media_retention_hours"),
-        "digest_enabled": ("queue", "digest_enabled"),
-        "default_digest_interval_minutes": ("queue", "default_digest_interval_minutes"),
-        "digest_merge_min_count": ("queue", "digest_merge_min_count"),
-        "digest_summary_mode": ("queue", "digest_summary_mode"),
-        "digest_header_template": ("queue", "digest_appearance", "digest_header_template"),
-        "digest_forward_source": ("queue", "digest_appearance", "digest_forward_source"),
-        "digest_forward_prompt": ("queue", "digest_appearance", "digest_forward_prompt"),
-        "digest_forward_nickname": ("queue", "digest_appearance", "digest_forward_nickname"),
-        "digest_forward_uin": ("queue", "digest_appearance", "digest_forward_uin"),
-        "digest_preserve_forward": ("queue", "digest_preserve_forward"),
+        "digest_enabled": ("queue", "digest_settings", "digest_enabled"),
+        "default_digest_interval_minutes": ("queue", "digest_settings", "default_digest_interval_minutes"),
+        "digest_merge_min_count": ("queue", "digest_settings", "digest_merge_min_count"),
+        "digest_summary_mode": ("queue", "digest_settings", "digest_summary_mode"),
+        "digest_header_template": ("queue", "digest_settings", "digest_appearance", "digest_header_template"),
+        "digest_forward_source": ("queue", "digest_settings", "digest_appearance", "digest_forward_source"),
+        "digest_forward_prompt": ("queue", "digest_settings", "digest_appearance", "digest_forward_prompt"),
+        "digest_forward_nickname": ("queue", "digest_settings", "digest_appearance", "digest_forward_nickname"),
+        "digest_forward_uin": ("queue", "digest_settings", "digest_appearance", "digest_forward_uin"),
+        "digest_preserve_forward": ("queue", "digest_settings", "digest_preserve_forward"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
         "at_nickname_lookup_cache_ttl": ("enhance", "at_nickname_lookup_cache_ttl"),

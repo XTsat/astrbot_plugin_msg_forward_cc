@@ -970,12 +970,52 @@ class TestRecordAppearance:
 
     async def test_appearance_config_read_from_nested_subgroup(self):
         """折叠子组：WebUI 里这 5 项落在 queue → 合并记录外观 → … 的嵌套结构。"""
-        p = await self._flush_two({"digest_appearance": {
+        p = await self._flush_two({"digest_settings": {"digest_appearance": {
             "digest_header_template": "T{count}",
             "digest_forward_source": "折叠组标题",
-        }})
+        }}})
         record = self._record(p)
         payload = await record.to_dict()
         assert payload["source"] == "折叠组标题"
         header = [c for c in record.nodes[0].content if isinstance(c, Plain)][0].text
         assert header == "T2"
+
+
+class _SaveableConf(dict):
+    """带 save_config 的配置字典，模拟 AstrBotConfig 的持久化接口。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.saves = 0
+
+    def save_config(self):
+        self.saves += 1
+
+
+class TestDigestSubgroupMigration:
+    """定时汇总设置从 queue 平铺收进 queue.digest_settings 子组，旧值要跟着搬。"""
+
+    def test_old_flat_values_move_into_subgroup(self):
+        p = make_plugin(_SaveableConf({"queue": {
+            "digest_preserve_forward": True,
+            "digest_merge_min_count": 3,
+        }}))
+        p._migrate_digest_subgroup()
+        section = p.config["queue"]["digest_settings"]
+        assert section["digest_preserve_forward"] is True
+        assert section["digest_merge_min_count"] == 3
+        assert p._digest_preserve_forward() is True, "迁移后读取走新子组"
+        assert p._digest_merge_min_count() == 3
+
+    def test_default_old_values_are_not_copied(self):
+        p = make_plugin(_SaveableConf({"queue": {"digest_preserve_forward": False}}))
+        p._migrate_digest_subgroup()
+        assert "digest_settings" not in p.config["queue"], "旧位置仍是默认值时不建子组"
+
+    def test_new_subgroup_value_wins(self):
+        p = make_plugin(_SaveableConf({"queue": {
+            "digest_settings": {"digest_merge_min_count": 5},
+            "digest_merge_min_count": 3,
+        }}))
+        p._migrate_digest_subgroup()
+        assert p.config["queue"]["digest_settings"]["digest_merge_min_count"] == 5
