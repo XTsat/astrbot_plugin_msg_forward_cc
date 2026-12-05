@@ -290,6 +290,8 @@ case OB11MessageDataType.Node: {
 
 > 三种模式在同一规则内都逐条串行（顺序有保证）。`per_message` 的计划时刻入队时定死，重建 / 发送慢只会让实际发出晚于计划，不会打乱已排好的间隔。
 
+> 表中最后 5 项（`digest_header_template` / `digest_forward_source` / `digest_forward_prompt` / `digest_forward_nickname` / `digest_forward_uin`）在 WebUI 里收在一个默认折叠的「合并记录外观（定时汇总）」子组里，全部留空即保持默认外观。
+
 </details>
 
 > 队列模式下冷却不生效（只有队列间隔在限流），需要冷却限流请关闭该规则的队列间隔。

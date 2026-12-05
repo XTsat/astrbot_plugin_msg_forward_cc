@@ -967,3 +967,15 @@ class TestRecordAppearance:
         assert record.nodes[0].name == "匿名"
         assert record.nodes[0].uin == "0", "汇总头没有原发送者，退化为 0"
         assert record.nodes[1].uin == "10001", "只改昵称时头像（QQ 号）沿用原发送者"
+
+    async def test_appearance_config_read_from_nested_subgroup(self):
+        """折叠子组：WebUI 里这 5 项落在 queue → 合并记录外观 → … 的嵌套结构。"""
+        p = await self._flush_two({"digest_appearance": {
+            "digest_header_template": "T{count}",
+            "digest_forward_source": "折叠组标题",
+        }})
+        record = self._record(p)
+        payload = await record.to_dict()
+        assert payload["source"] == "折叠组标题"
+        header = [c for c in record.nodes[0].content if isinstance(c, Plain)][0].text
+        assert header == "T2"

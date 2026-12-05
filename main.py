@@ -1555,7 +1555,7 @@ class MsgForward(star.Star):
 
     # 配置分组：扁平 key → (分组名, 组内 key)。schema 改为 object 分组后配置变成
     # 嵌套结构，读写必须走分组路径；此处集中映射，避免散落的 config 访问各写一遍。
-    _CONFIG_GROUPS: dict[str, tuple[str, str]] = {
+    _CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
         "default_hide_header": ("basic", "default_hide_header"),
         "header_template": ("basic", "header_template"),
         "default_content_types": ("basic", "default_content_types"),
@@ -1582,11 +1582,11 @@ class MsgForward(star.Star):
         "default_digest_interval_minutes": ("queue", "default_digest_interval_minutes"),
         "digest_merge_min_count": ("queue", "digest_merge_min_count"),
         "digest_summary_mode": ("queue", "digest_summary_mode"),
-        "digest_header_template": ("queue", "digest_header_template"),
-        "digest_forward_source": ("queue", "digest_forward_source"),
-        "digest_forward_prompt": ("queue", "digest_forward_prompt"),
-        "digest_forward_nickname": ("queue", "digest_forward_nickname"),
-        "digest_forward_uin": ("queue", "digest_forward_uin"),
+        "digest_header_template": ("queue", "digest_appearance", "digest_header_template"),
+        "digest_forward_source": ("queue", "digest_appearance", "digest_forward_source"),
+        "digest_forward_prompt": ("queue", "digest_appearance", "digest_forward_prompt"),
+        "digest_forward_nickname": ("queue", "digest_appearance", "digest_forward_nickname"),
+        "digest_forward_uin": ("queue", "digest_appearance", "digest_forward_uin"),
         "digest_preserve_forward": ("queue", "digest_preserve_forward"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),

@@ -308,12 +308,21 @@ def _conf_get(self, key: str, default=None):
 
     另外兼容「分组被合并」的旧位置（media / at / platform → enhance）：
     `_migrate_config_groups` 已负责搬迁，这里兜底以防迁移被跳过或保存失败。"""
-    group = self._CONFIG_GROUPS.get(key)
-    if group:
-        gname, gkey = group
-        section = self.config.get(gname)
-        if isinstance(section, dict) and gkey in section:
-            return section[gkey]
+    path = self._CONFIG_GROUPS.get(key)
+    if path:
+        # 按 (分组[, 子分组], key) 逐层下钻，支持嵌套 object 子组
+        node = self.config
+        for part in path:
+            if not isinstance(node, dict) or part not in node:
+                node = None
+                break
+            node = node[part]
+        if node is not None:
+            return node
+        # 兼容：子组化之前这些键可能还平铺在同组的 items 下（旧配置 / 未迁移）
+        flat = self.config.get(path[0])
+        if len(path) > 2 and isinstance(flat, dict) and path[-1] in flat:
+            return flat[path[-1]]
         for legacy, keys in self._LEGACY_GROUP_MOVES.items():
             if key in keys:
                 old_section = self.config.get(legacy)
@@ -324,14 +333,17 @@ def _conf_get(self, key: str, default=None):
 
 def _conf_set(self, key: str, value) -> None:
     """写入配置项（分组结构写入对应分组；旧扁平结构退回顶层写入）。"""
-    group = self._CONFIG_GROUPS.get(key)
-    if group:
-        gname, gkey = group
-        section = self.config.get(gname)
-        if not isinstance(section, dict):
-            section = {}
-            self.config[gname] = section
-        section[gkey] = value
+    path = self._CONFIG_GROUPS.get(key)
+    if path:
+        # 按 (分组[, 子分组], key) 逐层下钻创建，支持嵌套 object 子组
+        node = self.config
+        for part in path[:-1]:
+            nxt = node.get(part)
+            if not isinstance(nxt, dict):
+                nxt = {}
+                node[part] = nxt
+            node = nxt
+        node[path[-1]] = value
         return
     self.config[key] = value
 

@@ -4,7 +4,7 @@
 
 ### 新增
 
-- **定时汇总的合并记录可以自定义外观**（新增 5 个配置项）：`digest_header_template` 自定义记录里第一行的汇总文案（支持 `{window}` / `{count}` / `{rule}` / `{sources}` / `{part}` 占位符，可换行，留空用内置「📦 定时汇总 · …」，填 `off` / `-` 则不加这一行）；`digest_forward_source` 设卡片内部的顶部标题；`digest_forward_prompt` 设这条聊天记录在会话里「外面」显示的那行文案；`digest_forward_nickname` + `digest_forward_uin` 把记录里所有人统一成一个昵称和 QQ 号（头像是协议端按 QQ 号取的，不能直接传图片）。只作用于定时汇总合并出的记录，普通转发与队列单条不受影响。
+- **定时汇总的合并记录可以自定义外观**（新增 5 个配置项）：`digest_header_template` 自定义记录里第一行的汇总文案（支持 `{window}` / `{count}` / `{rule}` / `{sources}` / `{part}` 占位符，可换行，留空用内置「📦 定时汇总 · …」，填 `off` / `-` 则不加这一行）；`digest_forward_source` 设卡片内部的顶部标题；`digest_forward_prompt` 设这条聊天记录在会话里「外面」显示的那行文案；`digest_forward_nickname` + `digest_forward_uin` 把记录里所有人统一成一个昵称和 QQ 号（头像是协议端按 QQ 号取的，不能直接传图片）。只作用于定时汇总合并出的记录，普通转发与队列单条不受影响。这 5 项在 WebUI 里收在一个默认折叠的「合并记录外观」子组里，不占配置面板篇幅。
 
 ## v0.11.1 (2026-12-05)
 

@@ -529,35 +529,43 @@
           "不显示"
         ]
       },
-      "digest_header_template": {
-        "description": "汇总提示的自定义文案（留空用内置）",
-        "type": "string",
-        "hint": "聊天记录里第一行汇总提示的文案模板。支持占位符：{window} 周期（如「近 30 分钟」）、{count} 条数、{rule} 规则名、{sources} 来源会话、{part} 分批序号（如「第 1/2 部分」）；\\n 可换行。留空=用内置的「📦 定时汇总 · …」；填 off 或 - = 不加这一行（等同「汇总提示=不显示」）。",
-        "default": ""
-      },
-      "digest_forward_source": {
-        "description": "合并记录卡片顶部标题",
-        "type": "string",
-        "hint": "定时汇总合并出的聊天记录，卡片内部的顶部标题（协议端的 source）。留空=用协议端默认（「群聊的聊天记录」）。",
-        "default": ""
-      },
-      "digest_forward_prompt": {
-        "description": "合并记录外部显示文案",
-        "type": "string",
-        "hint": "聊天记录这条消息在会话里「外面」显示的那行文案（协议端的 prompt，默认是「[聊天记录]」）。留空=用协议端默认。",
-        "default": ""
-      },
-      "digest_forward_nickname": {
-        "description": "合并记录里统一的昵称",
-        "type": "string",
-        "hint": "定时汇总合并记录里，所有发送者节点都显示成这个昵称。留空=保留原发送者昵称。注意：头像由协议端按 QQ 号取，不能直接上传图片，想换头像请配合下面的「统一 QQ 号」。",
-        "default": ""
-      },
-      "digest_forward_uin": {
-        "description": "合并记录里统一的 QQ 号（决定头像）",
-        "type": "string",
-        "hint": "定时汇总合并记录里，所有发送者节点都用这个 QQ 号，头像取该 QQ 号的头像。留空=保留原发送者。只填昵称不填 QQ 号时，昵称会统一但头像仍是各自原来的。",
-        "default": ""
+      "digest_appearance": {
+        "type": "object",
+        "description": "合并记录外观（定时汇总）",
+        "hint": "只影响定时汇总攒够后合并出的那条聊天记录：第一行文案、卡片顶部标题、会话里外部文案、记录里统一的昵称与头像。全部留空＝保持默认外观；这些项都不影响转发是否发生。",
+        "collapsed": true,
+        "items": {
+          "digest_header_template": {
+            "description": "汇总提示的自定义文案（留空用内置）",
+            "type": "string",
+            "hint": "聊天记录里第一行汇总提示的文案模板。支持占位符：{window} 周期（如「近 30 分钟」）、{count} 条数、{rule} 规则名、{sources} 来源会话、{part} 分批序号（如「第 1/2 部分」）；\\n 可换行。留空=用内置的「📦 定时汇总 · …」；填 off 或 - = 不加这一行（等同「汇总提示=不显示」）。",
+            "default": ""
+          },
+          "digest_forward_source": {
+            "description": "合并记录卡片顶部标题",
+            "type": "string",
+            "hint": "定时汇总合并出的聊天记录，卡片内部的顶部标题（协议端的 source）。留空=用协议端默认（「群聊的聊天记录」）。",
+            "default": ""
+          },
+          "digest_forward_prompt": {
+            "description": "合并记录外部显示文案",
+            "type": "string",
+            "hint": "聊天记录这条消息在会话里「外面」显示的那行文案（协议端的 prompt，默认是「[聊天记录]」）。留空=用协议端默认。",
+            "default": ""
+          },
+          "digest_forward_nickname": {
+            "description": "合并记录里统一的昵称",
+            "type": "string",
+            "hint": "定时汇总合并记录里，所有发送者节点都显示成这个昵称。留空=保留原发送者昵称。注意：头像由协议端按 QQ 号取，不能直接上传图片，想换头像请配合下面的「统一 QQ 号」。",
+            "default": ""
+          },
+          "digest_forward_uin": {
+            "description": "合并记录里统一的 QQ 号（决定头像）",
+            "type": "string",
+            "hint": "定时汇总合并记录里，所有发送者节点都用这个 QQ 号，头像取该 QQ 号的头像。留空=保留原发送者。只填昵称不填 QQ 号时，昵称会统一但头像仍是各自原来的。",
+            "default": ""
+          }
+        }
       },
       "digest_preserve_forward": {
         "description": "定时汇总时保留原有聊天记录",
