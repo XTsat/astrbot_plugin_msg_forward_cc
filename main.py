@@ -1582,6 +1582,11 @@ class MsgForward(star.Star):
         "default_digest_interval_minutes": ("queue", "default_digest_interval_minutes"),
         "digest_merge_min_count": ("queue", "digest_merge_min_count"),
         "digest_summary_mode": ("queue", "digest_summary_mode"),
+        "digest_header_template": ("queue", "digest_header_template"),
+        "digest_forward_source": ("queue", "digest_forward_source"),
+        "digest_forward_prompt": ("queue", "digest_forward_prompt"),
+        "digest_forward_nickname": ("queue", "digest_forward_nickname"),
+        "digest_forward_uin": ("queue", "digest_forward_uin"),
         "digest_preserve_forward": ("queue", "digest_preserve_forward"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
@@ -1732,6 +1737,21 @@ class MsgForward(star.Star):
 
     def _digest_summary_mode_label(self) -> str:
         return _config._digest_summary_mode_label(self)
+
+    def _digest_header_template(self) -> str:
+        return _config._digest_header_template(self)
+
+    def _digest_header_disabled(self) -> bool:
+        return _config._digest_header_disabled(self)
+
+    def _digest_forward_source(self) -> str:
+        return _config._digest_forward_source(self)
+
+    def _digest_forward_prompt(self) -> str:
+        return _config._digest_forward_prompt(self)
+
+    def _digest_forward_identity(self) -> tuple[str, str]:
+        return _config._digest_forward_identity(self)
 
     def _digest_daily_at_for(self, rule: dict) -> str:
         return _config._digest_daily_at_for(self, rule)

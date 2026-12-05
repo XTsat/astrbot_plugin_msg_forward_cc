@@ -107,26 +107,64 @@ def _digest_window_text(interval_minutes: int) -> str:
     return f"近 {minutes // 60} 小时"
 
 
+def _digest_sources_text(items: list) -> str:
+    """汇总头里的来源会话串；规则开了「隐藏来源头」时返回空串（不绕过该开关）。"""
+    if not any(it.get("show_source", True) for it in items):
+        return ""
+    sources: list[str] = []
+    for it in items:
+        label = _digest_source_label(it.get("source_umo", ""))
+        if label not in sources:
+            sources.append(label)
+    return "、".join(sources)
+
+
+def _digest_identity_label(self) -> str:
+    """「记录内统一身份」的中文展示（/mf digest status 用）。"""
+    nick, uin = self._digest_forward_identity()
+    if not nick and not uin:
+        return "保留原发送者"
+    parts = []
+    if nick:
+        parts.append(f"昵称「{nick}」")
+    if uin:
+        parts.append(f"QQ {uin}（头像取该号）")
+    return " + ".join(parts)
+
+
 def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: str = "",
                          part: tuple[int, int] | None = None, daily_at: str = "") -> str:
     """汇总头：周期 + 条数（+ 来源会话 / 规则名 / 分批序号）。
 
     `daily_at` 非空时按「每日 HH:MM」展示；来源会话只在规则没隐藏来源头时列出——
-    隐藏来源头是「不想让目标看到来源」，汇总头里写来源等于绕过该开关。"""
+    隐藏来源头是「不想让目标看到来源」，汇总头里写来源等于绕过该开关。
+
+    配置 `digest_header_template` 后改用自定义文案（支持 `{window}` / `{count}` /
+    `{rule}` / `{sources}` / `{part}` 占位符）；模板填 off / - 时返回空串，
+    表示这一行不加（调用方据此跳过汇总头节点）。"""
     window = f"每日 {daily_at}" if daily_at else _digest_window_text(interval_minutes)
+    part_text = f"第 {part[0]}/{part[1]} 部分" if part and part[1] > 1 else ""
+    sources_text = _digest_sources_text(items)
+    template = self._digest_header_template()
+    if template:
+        if self._digest_header_disabled():
+            return ""
+        text = template.replace("\\n", "\n")
+        for key, value in (
+            ("{window}", window),
+            ("{count}", str(len(items))),
+            ("{rule}", str(rule_label or "")),
+            ("{sources}", sources_text),
+            ("{part}", part_text),
+        ):
+            text = text.replace(key, value)
+        return text
     head = f"📦 定时汇总 · {window} · {len(items)} 条消息"
-    if part and part[1] > 1:
-        head += f"（第 {part[0]}/{part[1]} 部分）"
+    if part_text:
+        head += f"（{part_text}）"
     lines = [head]
-    # 隐藏来源头的规则不在汇总头里列来源（否则等于绕过该开关）
-    if any(it.get("show_source", True) for it in items):
-        sources: list[str] = []
-        for it in items:
-            label = _digest_source_label(it.get("source_umo", ""))
-            if label not in sources:
-                sources.append(label)
-        if sources:
-            lines.append("来源：" + "、".join(sources))
+    if sources_text:
+        lines.append("来源：" + sources_text)
     if rule_label:
         lines.append(f"规则：{rule_label}")
     return "\n".join(lines)
@@ -510,6 +548,10 @@ def _digest_status_text(self) -> str:
         f"  默认周期：{'⏱' + str(default_minutes) + ' 分钟' if default_minutes > 0 else '关闭'}",
         f"  合并门槛：{self._digest_merge_min_label()}",
         f"  汇总提示：{self._digest_summary_mode_label()}",
+        f"  汇总文案：{self._digest_header_template() or '内置「📦 定时汇总 · …」'}",
+        f"  记录顶部标题：{self._digest_forward_source() or '协议端默认（群聊的聊天记录）'}",
+        f"  记录外部文案：{self._digest_forward_prompt() or '协议端默认（[聊天记录]）'}",
+        f"  记录内统一身份：{_digest_identity_label(self)}",
         f"  保留原有聊天记录：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}",
         f"  待发消息：{total} 条",
     ]
@@ -688,12 +730,26 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
 
     汇总提示的位置由 `digest_summary_mode` 决定（`_digest_summary_mode`）：
     inside（默认）= 作为记录内部的第一个节点，不额外占一条消息；separate = 单独先发
-    一条（此时头与记录分开发，记录重试不会重复发头）；off = 不发提示。"""
+    一条（此时头与记录分开发，记录重试不会重复发头）；off = 不发提示。文案可用
+    `digest_header_template` 完全自定义，模板填 off 时等同不发这一行。
+
+    卡片内部顶部标题（`digest_forward_source`）、气泡外部文案（`digest_forward_prompt`）
+    与所有节点的统一昵称 / QQ 号（`digest_forward_nickname` / `digest_forward_uin`）
+    也只在此处生效（即只影响定时汇总的合并记录）。"""
     target = str(pool.get("target") or "")
     sent: set[str] = set()
     summary_mode = self._digest_summary_mode()
+    # 模板显式关掉（off / -）时等同「不显示汇总提示」，既不占节点位也不单独发
+    header_enabled = summary_mode != "off" and not self._digest_header_disabled()
+    # 统一身份：昵称 / QQ 号任一非空即覆盖，空的那项沿用原发送者（QQ 号决定头像）
+    nick_override, uin_override = self._digest_forward_identity()
+    override_uin = _digest_node_uin(uin_override) if uin_override else ""
     # 汇总提示内部化时占一个节点位，单条记录的节点数上限相应减一
-    max_items = _DIGEST_MAX_NODES - 1 if summary_mode == "inside" else _DIGEST_MAX_NODES
+    max_items = (
+        _DIGEST_MAX_NODES - 1
+        if summary_mode == "inside" and header_enabled
+        else _DIGEST_MAX_NODES
+    )
     chunks = [items[i:i + max(max_items, 1)] for i in range(0, len(items), max(max_items, 1))]
     total = len(chunks)
     for index, chunk in enumerate(chunks, start=1):
@@ -704,24 +760,28 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
                 continue
             nodes.append(Node(
                 content=chain,
-                name=str(it.get("sender_name") or ""),
-                uin=_digest_node_uin(str(it.get("sender_id") or "")),
+                name=nick_override or str(it.get("sender_name") or ""),
+                uin=override_uin or _digest_node_uin(str(it.get("sender_id") or "")),
             ))
         if not nodes:
             sent.update(it.get("uid") for it in chunk)
             continue
-        summary = _digest_summary_text(
-            self, chunk, interval_minutes, rule_label=rule_label,
-            part=(index, total) if total > 1 else None, daily_at=daily_at,
+        summary = (
+            _digest_summary_text(
+                self, chunk, interval_minutes, rule_label=rule_label,
+                part=(index, total) if total > 1 else None, daily_at=daily_at,
+            )
+            if header_enabled
+            else ""
         )
-        if summary_mode == "inside":
+        if summary and summary_mode == "inside":
             # 提示作为记录内部第一个节点：不多发一条消息，但点开记录能看到汇总范围
             nodes = [Node(
                 content=[Plain(text=summary)],
-                name="定时汇总",
-                uin="0",
+                name=nick_override or "定时汇总",
+                uin=override_uin or "0",
             )] + nodes
-        elif summary_mode == "separate":
+        elif summary and summary_mode == "separate":
             if not await _digest_send_chain(
                 self, target, [Plain(text=summary)],
                 note=f"定时汇总（{len(chunk)} 条合并记录的汇总头）",
@@ -730,7 +790,12 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
                     f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总头发送失败，"
                     f"继续发送合并记录 → {target}"
                 )
-        record = _ForwardNodes(nodes, card_preview_mode=self._card_preview_mode())
+        record = _ForwardNodes(
+            nodes,
+            card_preview_mode=self._card_preview_mode(),
+            forward_source=self._digest_forward_source(),
+            forward_prompt=self._digest_forward_prompt(),
+        )
         ok = await _digest_send_chain(
             self, target, [record],
             note=f"定时汇总（{len(chunk)} 条合并记录）",

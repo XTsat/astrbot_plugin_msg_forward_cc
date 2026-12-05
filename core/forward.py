@@ -23,6 +23,10 @@ class _ForwardNodes(Nodes):
 
     # 卡片预览模式（配置 forward_card_preview：title / source / off，默认 source）
     card_preview_mode: str = "source"
+    # 卡片内部顶部标题（OneBot source）与气泡外部文案（OneBot prompt），
+    # 仅定时汇总合并记录会设置；留空表示不带这两个键、由协议端用默认值。
+    forward_source: str = ""
+    forward_prompt: str = ""
 
     async def to_dict(self) -> dict:
         payload = {
@@ -33,6 +37,12 @@ class _ForwardNodes(Nodes):
         news = _forward_preview_news(self.nodes, self.card_preview_mode)
         if news:
             payload["news"] = news
+        # source = 卡片内部顶部标题；prompt = 会话里「外面」那行文案。
+        # SnowLuma / NapCat 支持这两个扩展键，不支持的实现会忽略。
+        if self.forward_source:
+            payload["source"] = self.forward_source
+        if self.forward_prompt:
+            payload["prompt"] = self.forward_prompt
         return payload
 
 

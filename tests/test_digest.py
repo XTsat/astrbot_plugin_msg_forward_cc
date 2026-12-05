@@ -895,3 +895,75 @@ class TestRuleTargetChange:
         assert len(chains) == 2
         assert chains[0] is not chains[1], "两个目标池不能共用同一个链对象"
         assert chains[0][0] is not chains[1][0]
+
+
+class TestRecordAppearance:
+    """合并记录的外观：卡片标题(source)、外部文案(prompt)、记录内文案模板、统一昵称头像。"""
+
+    def _record(self, p):
+        for _, result in p.context.sent:
+            for comp in _chain_of(result):
+                if isinstance(comp, _ForwardNodes):
+                    return comp
+        raise AssertionError("没有发出合并记录")
+
+    async def _flush_two(self, queue_conf: dict):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2, **queue_conf}})
+        p.context = FakeCtx()
+        for text, name, uid in (("第一条", "阿甲", "10001"), ("第二条", "阿乙", "10002")):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk", rule_label="#1",
+                              source_umo=SOURCE, sender_name=name, sender_id=uid,
+                              interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        return p
+
+    async def test_header_template_is_used(self):
+        p = await self._flush_two({"digest_header_template": "【{rule}】{window} · {count} 条"})
+        record = self._record(p)
+        header = [c for c in record.nodes[0].content if isinstance(c, Plain)][0].text
+        assert header == "【#1】近 60 分钟 · 2 条"
+
+    async def test_header_template_off_removes_line(self):
+        p = await self._flush_two({"digest_header_template": "off"})
+        record = self._record(p)
+        assert len(record.nodes) == 2, "关掉汇总文案后只剩两条真实消息节点"
+        assert record.nodes[0].name == "阿甲"
+
+    async def test_header_default_kept_when_template_empty(self):
+        p = await self._flush_two({})
+        record = self._record(p)
+        header = [c for c in record.nodes[0].content if isinstance(c, Plain)][0].text
+        assert header.startswith("📦 定时汇总")
+
+    async def test_source_and_prompt_passed_to_payload(self):
+        p = await self._flush_two({
+            "digest_forward_source": "吃瓜日报",
+            "digest_forward_prompt": "点开看今天的瓜",
+        })
+        payload = await self._record(p).to_dict()
+        assert payload["source"] == "吃瓜日报"
+        assert payload["prompt"] == "点开看今天的瓜"
+
+    async def test_source_and_prompt_omitted_when_empty(self):
+        p = await self._flush_two({})
+        payload = await self._record(p).to_dict()
+        assert "source" not in payload and "prompt" not in payload
+
+    async def test_unified_identity_applied_to_all_nodes(self):
+        p = await self._flush_two({
+            "digest_forward_nickname": "搬运工",
+            "digest_forward_uin": "3214764502",
+        })
+        record = self._record(p)
+        assert len(record.nodes) == 3, "汇总头 + 两条消息"
+        for node in record.nodes:
+            assert node.name == "搬运工"
+            assert node.uin == "3214764502"
+
+    async def test_nickname_only_keeps_original_uin(self):
+        p = await self._flush_two({"digest_forward_nickname": "匿名"})
+        record = self._record(p)
+        assert record.nodes[0].name == "匿名"
+        assert record.nodes[0].uin == "0", "汇总头没有原发送者，退化为 0"
+        assert record.nodes[1].uin == "10001", "只改昵称时头像（QQ 号）沿用原发送者"

@@ -557,6 +557,39 @@ def _digest_summary_mode_label(self) -> str:
     }.get(self._digest_summary_mode(), "放进聊天记录内部（不额外发消息）")
 
 
+def _digest_header_template(self) -> str:
+    """汇总提示的自定义文案模板（空=用内置文案，off / - = 不加这一行）。
+
+    支持占位符 `{window}` / `{count}` / `{rule}` / `{sources}` / `{part}`，
+    以及字面量 `\\n` 换行；其余字符原样输出。"""
+    return str(self._conf_get("digest_header_template", "") or "").strip()
+
+
+def _digest_header_disabled(self) -> bool:
+    """汇总提示是否被模板显式关掉（模板填 off / - / none / false 时不加这一行）。"""
+    return _digest_header_template(self).lower() in ("off", "-", "none", "false")
+
+
+def _digest_forward_source(self) -> str:
+    """合并记录卡片内部顶部标题（协议端 source），空=不传、用协议端默认。"""
+    return str(self._conf_get("digest_forward_source", "") or "").strip()
+
+
+def _digest_forward_prompt(self) -> str:
+    """合并记录在会话中「外面」显示的文案（协议端 prompt），空=不传、用协议端默认。"""
+    return str(self._conf_get("digest_forward_prompt", "") or "").strip()
+
+
+def _digest_forward_identity(self) -> tuple[str, str]:
+    """合并记录里统一的发送者身份 (昵称, QQ号)，空串表示该字段沿用原发送者。
+
+    QQ 合并转发的节点头像由协议端按 QQ 号取，没法直接上传图片，所以「换头像」
+    只能通过指定一个真实 QQ 号实现。"""
+    name = str(self._conf_get("digest_forward_nickname", "") or "").strip()
+    uin = str(self._conf_get("digest_forward_uin", "") or "").strip()
+    return name, uin
+
+
 def _digest_also_send(self, rule: dict) -> bool:
     """汇总期间是否照常转发（同一批消息既走普通流程、也进汇总池）。
 
