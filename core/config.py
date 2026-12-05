@@ -644,7 +644,11 @@ def _digest_forward_identity(self) -> tuple[str, str]:
     QQ 合并转发的节点头像由协议端按 QQ 号取，没法直接上传图片，所以「换头像」
     只能通过指定一个真实 QQ 号实现。"""
     name = str(self._conf_get("digest_forward_nickname", "") or "").strip()
-    uin = str(self._conf_get("digest_forward_uin", "") or "").strip()
+    raw_uin = str(self._conf_get("digest_forward_uin", "") or "").strip()
+    # 填 0 / default / - 表示「不引用真实账号」：节点 uin 统一填 0，头像交给协议端。
+    # SnowLuma 对 uin=0 会回退成机器人自身账号（头像＝机器人头像），NapCat 一般
+    # 直接显示 QQ 默认头像；空串仍然表示「沿用原发送者」。
+    uin = "0" if raw_uin.lower() in ("0", "default", "none", "-", "默认", "无") else raw_uin
     return name, uin
 
 

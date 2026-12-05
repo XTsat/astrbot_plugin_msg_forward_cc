@@ -968,6 +968,18 @@ class TestRecordAppearance:
         assert record.nodes[0].uin == "0", "汇总头没有原发送者，退化为 0"
         assert record.nodes[1].uin == "10001", "只改昵称时头像（QQ 号）沿用原发送者"
 
+    async def test_default_avatar_token_zeroes_uin(self):
+        """digest_forward_uin 填 default → 所有节点 uin=0（头像交给协议端默认处理）。"""
+        p = await self._flush_two({
+            "digest_forward_nickname": "搬运工",
+            "digest_forward_uin": "default",
+        })
+        record = self._record(p)
+        assert len(record.nodes) == 3
+        for node in record.nodes:
+            assert node.uin == "0"
+            assert node.name == "搬运工"
+
     async def test_appearance_config_read_from_nested_subgroup(self):
         """折叠子组：WebUI 里这 5 项落在 queue → 合并记录外观 → … 的嵌套结构。"""
         p = await self._flush_two({"digest_settings": {"digest_appearance": {

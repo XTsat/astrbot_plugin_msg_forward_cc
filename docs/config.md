@@ -165,7 +165,7 @@
 | 合并记录卡片顶部标题 | `digest_forward_source` | string, 空 | 传协议端 `source`，即合并出的聊天记录卡片内部顶部标题；空=不传、协议端默认「群聊的聊天记录」 |
 | 合并记录外部文案 | `digest_forward_prompt` | string, 空 | 传协议端 `prompt`，即这条聊天记录在会话里「外面」显示的那行文案；空=不传、协议端默认「[聊天记录]」 |
 | 合并记录里统一的昵称 | `digest_forward_nickname` | string, 空 | 合并记录中所有节点（含汇总头）都显示成该昵称；空=保留原发送者昵称 |
-| 合并记录里统一的 QQ 号（决定头像） | `digest_forward_uin` | string, 空 | 合并记录中所有节点都用该 QQ 号，头像由协议端按 QQ 号取（不能直接传图片）；空=保留原发送者；只填昵称不填 QQ 号时头像仍为各自原来的 |
+| 合并记录里统一的 QQ 号（决定头像） | `digest_forward_uin` | string, 空 | 合并记录中所有节点都用该 QQ 号，头像由协议端按 QQ 号取（不能直接传图片）；空=保留原发送者（只填昵称时头像仍为各自原来的）；`default` / `0` / `-`=统一用默认头像、不引用真实账号（uin=0 时 SnowLuma 回退机器人自身头像，NapCat 一般显示 QQ 默认头像） |
 | 定时汇总保留原有聊天记录 | `digest_preserve_forward` | bool, false | 开启后池里本身是聊天记录（合并转发）的条目原样单独发、不塞进汇总记录，其余普通消息仍合并成一条；默认关闭=全部塞进汇总记录 |
 | 发送媒体前先下载到本地 | `download_media_before_send` | bool, false | 跨设备转发提示找不到文件时才开启 |
 | 转发聊天记录时保留原始发送时间 | `forward_keep_time` | bool, true | 关闭则聊天记录里每条消息显示为转发时的时间 |
