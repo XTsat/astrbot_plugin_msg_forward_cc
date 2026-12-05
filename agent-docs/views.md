@@ -11,20 +11,23 @@
 
 ### 目录与启用
 - `views/<view_name>/index.html` 是唯一入口，没有 `index.html` 的目录会被忽略；`view_name` 用简单目录名（`panel`、`settings`），不要 `.`、`..`、点开头或含 `/`、`\`。
-- **默认不需要在 metadata 里声明**：把 `views/<view_name>/` 放好就会被自动发现为**独立插件页面**（默认宿主 `target: plugin_page`，走 Web API 那条线）——这是绝大多数视图的用法。旧 `pages/` 目录仅作兼容别名，新项目一律用 `views/`。新增/删除视图目录后要**重载插件**；只改静态资源刷新视图即可。
-- **只在用到默认之外的能力时才写 `views` 声明**：漏写的后果是**静默不生效**（不报错），所以知道自己越出了默认范围就一定要声明——
+- **页面被发现不需要声明**：把 `views/<view_name>/` 放好就会被自动发现为**独立插件页面**（默认宿主 `target: plugin_page`，走 Web API 那条线）——`views` 不是「让页面生效」的开关。旧 `pages/` 目录仅作兼容别名，新项目一律用 `views/`。新增/删除视图目录后要**重载插件**；只改静态资源刷新视图即可。
+- **WebUI 显示名要显式钉住**：侧边栏条目、悬停卡片与插件详情页标题都取视图 `title`，**不声明就回落成页面目录名**（`dashboard` 这类内部称呼会直接出现在侧边栏）。在意显示名就声明一条最小 `views`：`name` 必须等于页面目录名（否则声明落空），`title` / `description` 是默认文案、i18n 的 `views.<name>.title` 按语言覆盖；页面 `index.html` 的 `<title>` 只管浏览器标签页。**门槛**：`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默忽略、显示名回落成目录名而页面照常——纯显示降级，不必因此抬高 `astrbot_version`（细则见 [`metadata.md`](metadata.md) 的「views 与页面显示名」）。
+- **其余能力越出默认范围时才声明**（漏写 = 静默不生效）：
   - 要把视图挂到 ChatUI 消息卡片或右侧工作台：`target: chat_message` / `chat_workbench` / `chat_workbench_with_launcher`（不声明就只会是独立页面，永远进不了聊天消息）；
   - 要允许视图提交交互动作：`actions: [...]` 动作白名单（**独立页面不要声明**，声明了加载直接报错）；
-  - 要显式指定默认文案或契约版本：`title`、`description`、`version`（不写时标题由 i18n 的 `views.<name>.title` 兜底）。
+  - 要指定契约版本：`version`（默认 `1`）。
 
-  声明的最小形态（`name` 匹配 `^[a-zA-Z0-9_-]+$` 且插件内唯一，入口固定 `views/<name>/index.html`，不声明 `entry`）：
+  声明形态（`name` 匹配 `^[a-zA-Z0-9_-]+$` 且插件内唯一，入口固定 `views/<name>/index.html`，不声明 `entry`）：
 
   ```yaml
   views:
-    - name: context_usage
-      target: chat_workbench_with_launcher
-      title: 上下文用量
+    - name: dashboard
+      title: 数据面板
+      description: 服务器状态与配置管理
   ```
+
+  要挂工作台再加 `target: chat_workbench_with_launcher`。
 - 前端**零构建**：原生 ES module + 自己的 CSS，不引入打包器、npm 依赖与第三方 UI 框架。
 - **`views/` 与 `pages/` 同时存在时只认 `views/`**：把旧页面从 `pages/` 迁到 `views/` 时整目录搬过去，别两处各留一份（另一份会静默不显示）。
 
@@ -57,12 +60,12 @@
 - **不论哪种，结构色跟宿主**：背景、正文、次要文字、边框优先用宿主 token，只把真正的功能色写死，否则在暗色主题下容易发白或与宿主撞色。
 - **亮暗两套都要给**：AstrBot 在 `<html>` 上同步 `data-theme="light|dark"` 并设置 `color-scheme`；自己定的功能色必须在 `[data-theme="dark"]` 里给出对应取值，别只写亮色那套。JS 需要知道当前主题时用 `bridge.onContext(({ isDark, themeColors }) => …)`，纯 CSS 能覆盖就不要监听。
 - 颜色/间距一律走 CSS 变量，类名 kebab-case；不 import 外部 UI 框架，也不把颜色散落写进组件规则。
-- 视图标题/描述写 `.astrbot-plugin/i18n/<locale>.json` 的 `views.<view_name>.title` / `.description`，页面内文案用 `bridge.t("views.<view_name>.<key>", fallback)`；改 locale 文件后要重载插件。旧的 `pages.<view_name>.*` 只是兼容键——迁移期可以两个键都写（老 WebUI 不丢标题），稳定后只留 `views.*`。
+- 视图标题/描述的**默认值**写在 `metadata.yaml` 的 `views[].title` / `description`；多语言覆盖写 `.astrbot-plugin/i18n/<locale>.json` 的 `views.<view_name>.title` / `.description`，页面内文案用 `bridge.t("views.<view_name>.<key>", fallback)`；改 locale 文件后要重载插件。旧的 `pages.<view_name>.*` 只是兼容键——迁移期可以两个键都写（老 WebUI 不丢标题），稳定后只留 `views.*`。
 - 插入 DOM 的外部文本必须先转义（页面内自备 `escapeHtml()`），不要把后端字符串直接塞进 `innerHTML`。
 
 ## 自检
 
-视图没出现 → 检查 `views/<view>/index.html` 是否存在、插件是否启用、详情页是否刷新；只在聊天消息/工作台里看不到 → 是不是漏了 metadata 的 `views` 声明（`target` 没声明就只会是独立页面）；bridge 未定义 → 脚本是否外部 module 且在 SDK 之后；接口 404 → 注册路由是否带插件名前缀、endpoint 是否多写了 `/` 或 query；上传为空 → 字段名必须是 `file`；SSE 401 → 是否绕过了 `bridge.subscribeSSE`。
+视图没出现 → 检查 `views/<view>/index.html` 是否存在、插件是否启用、详情页是否刷新；侧边栏入口显示成目录名 → 没声明 `views.title` 也没配 i18n 标题；只在聊天消息/工作台里看不到 → 是不是漏了 metadata 的 `views` 声明（`target` 没声明就只会是独立页面）；bridge 未定义 → 脚本是否外部 module 且在 SDK 之后；接口 404 → 注册路由是否带插件名前缀、endpoint 是否多写了 `/` 或 query；上传为空 → 字段名必须是 `file`；SSE 401 → 是否绕过了 `bridge.subscribeSSE`。
 
 ---
 

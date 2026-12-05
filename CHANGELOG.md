@@ -215,7 +215,7 @@
 
 ### 变更
 
-- README 收敛到用户视角：按「功能 / 指令 / 配置 / 其它」重排并精简，去掉实现原理与目录结构说明；配置项按类别分组并补全遗漏的「启用发送队列」（`queue_enabled`）与「队列媒体缓存保留时间」（`queue_media_retention_hours`）；指令表按类型分节；平台兼容性测试独立成文（`docs/platform-compatibility.md`），上游来源与许可证说明移到最后
+- README 收敛到用户视角：按「功能 / 指令 / 配置 / 其它」重排并精简，去掉实现原理与目录结构说明；配置项按类别分组并补全遗漏的「启用发送队列」（`queue_enabled`）与「队列媒体缓存保留时间」（`queue_media_retention_hours`）；指令表按类型分节；平台兼容性测试独立成文（`agent-docs/platform-compatibility.md`），上游来源与许可证说明移到最后
 
 ### 移除
 

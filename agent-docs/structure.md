@@ -20,6 +20,7 @@
 | `.gitignore` | 可选 | Git 忽略规则 |
 | `.astrbot-plugin/` | 可选 | i18n 目录（`i18n/<locale>.json`） |
 | `views/` | 可选 | WebUI 视图（原生 JS + bridge，见 [`views.md`](views.md)） |
+| `agent-docs/` | ✅ | **模板细则页**（随模板复制而来，不是项目文档）；项目自己的额外文档另放 `docs/` |
 
 ## 项目结构
 

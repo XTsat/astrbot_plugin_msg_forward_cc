@@ -371,7 +371,7 @@ case OB11MessageDataType.Node: {
 
 ### 平台兼容性
 
-支持 AstrBot 官方全部平台适配器；各平台之间「文字 / 图片 / 语音 / 动图 / 视频 / 合并消息 / 文件」的实测结果见 **[平台兼容性测试](docs/platform-compatibility.md)**。
+支持 AstrBot 官方全部平台适配器；各平台之间「文字 / 图片 / 语音 / 动图 / 视频 / 合并消息 / 文件」的实测结果见 **[平台兼容性测试](agent-docs/platform-compatibility.md)**。
 
 ### 贡献
 

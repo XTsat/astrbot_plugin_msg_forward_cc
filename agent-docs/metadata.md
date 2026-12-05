@@ -20,7 +20,7 @@
 | `tags` | 可选 | 搜索与筛选关键词。**全量口径、一个标签一个概念**（「消息转发」拆成「消息」「转发」），不因 README 头部只显示重点而删减 |
 | `category` | 可选 | 市场分类归属，见下节 |
 | `astrbot_version` | 可选 | PEP 440 版本范围（`>=4.16,<5`），不加 `v` 前缀。满足不了时插件被拦在加载前 |
-| `views` | 可选 | 可视化视图的宿主与动作白名单声明。**默认不用写**：`views/<name>/` 放好即自动成为独立插件页面；只有要挂到 ChatUI 消息卡片/工作台、或要开 `actions` 时才声明，详见 [`views.md`](views.md) |
+| `views` | 可选 | 可视化视图声明。页面靠 `views/<name>/` 目录约定就会被发现，但 **WebUI 里的显示名（侧边栏 / 悬停卡片 / 插件详情页标题）只认这里的 `title`**，不写就回落成目录名；目录名不像给人看的名词时声明一条最小形态（`name` 必须等于目录名 + `title`）。其余能力（`target` / `actions` / `version`）按需再补。`views` 自 AstrBot 4.30.0 起被读取 |
 
 ## category：市场分类
 
@@ -55,9 +55,25 @@
 - 记录的 `category` 引用的 ID **必须在同一个市场源的分类表里存在**。引用了未知 ID 的插件**不会报错**：仍可被浏览和安装，只是不出现在任何分类标签下——即「静默未分类」，这是最容易白填的一种失败。
 - 插件安装时市场会把分类快照写进本地安装记录。**改了 `metadata.yaml` 的 `category` 不会立刻改变已安装用户看到的分类**，要等市场源重新收录。
 
-**兼容性**：AstrBot 加载插件时只校验必填字段的类型与非空，**未知字段静默忽略**。所以新增 `category` 这类字段不会让旧版本报错，但反过来意味着「填了不生效也没人提醒 you」——凡依赖新版才有的字段或行为（如 `views` 的 ChatUI target），必须在 `astrbot_version` 里写下限，否则旧版本上会静默失效。
+**兼容性**：AstrBot 加载插件时只校验必填字段的类型与非空，**未知字段静默忽略**。所以新增 `category` 这类字段不会让旧版本报错，但反过来意味着「填了不生效也没人提醒 you」——凡依赖新版才有的字段或行为（如 `views` 的 ChatUI target），必须在 `astrbot_version` 里写下限，否则旧版本上会静默失效。**例外**：`views` 的 `title` / `description` 只影响页面显示名，旧版静默回落成目录名、页面与功能照常，属纯显示降级，不必为它抬高下限。
 
 **不要自造字段**：`links`、`contributors` 等字段的取值形状以官方开发文档为准，本地拿不到结构就先不写——写错的字段会在所有派生项目里被复制传播，而且不会有任何报错。
+
+## views 与页面显示名
+
+- 视图靠目录约定自动发现，`views` 不是「让页面生效」的开关；它最常用的一种作用是钉住**显示名**——WebUI 侧边栏条目、悬停卡片与插件详情页标题都取视图 `title`，**没声明时回落到页面目录名**（目录名常是 `dashboard` 这类内部称呼，会直接暴露给用户）。
+- 目录名不像给人看的名词、或想固定一个中文名时，声明一条最小形态：
+
+  ```yaml
+  views:
+    - name: dashboard
+      title: 数据面板
+      description: 服务器状态与配置管理
+  ```
+
+- **`name` 必须与页面目录名一致**（`views/<name>/index.html`），对不上等于没声明。
+- 标题解析顺序：本文件的 `views[].title` → i18n `.astrbot-plugin/i18n/<locale>.json` 的 `views.<name>.title` 覆盖 → 目录名兜底。页面 `index.html` 的 `<title>` 只影响浏览器标签页，管不到侧边栏。
+- **只声明 `title` 不需改 `astrbot_version`**：`views` 自 AstrBot 4.30.0 起被读取，更早版本静默忽略（显示名回落成目录名），页面与功能照常可用；只有 `target`（ChatUI）这类**行为**字段才需要下限。
 
 ## 改动后要同步
 
@@ -74,13 +90,13 @@
 - [ ] `tags` 全量、一标签一概念
 - [ ] 用了新版才有的字段/能力 → `astrbot_version` 已写下限
 - [ ] 没有出现官方文档里不存在的自造字段
-
+- [ ] 页面目录名不像给人看的名词（`dashboard`、`panel`）→ `views` 已声明 `name`（= 目录名）+ `title`，或 i18n 已配 `views.<name>.title`
 ---
 
 ## 本项目 metadata
 
 - `name`：`astrbot_plugin_msg_forward_cc`；`display_name`：跨平台消息转发；`author`：XTsat；`repo`：`https://github.com/XTsat/astrbot_plugin_msg_forward_cc`。
-- `version`：当前 `v0.10.2`（唯一版本源，发版时改；日常提交不碰）。
+- `version`：当前 `v0.11.2`（唯一版本源，发版时改；日常提交不碰）。
 - `astrbot_version`：`">=4.0.0"`（本项目按 AstrBot 4.x 实际部署环境回填，与上游模板的 3.12+ 口径不冲突——那是最低 Python 版本，不是 AstrBot 版本）。
 - `support_platforms`：19 项（aiocqhttp / qq_official / qq_official_webhook / telegram / wecom / wecom_ai_bot / lark / dingtalk / discord / slack / kook / vocechat / weixin_official_account / weixin_oc / satori / misskey / line / matrix / mattermost），写 `ADAPTER_NAME_2_TYPE` 的 key。
 - `tags`：全量关键词、一个标签一个概念；包含市场检索用的口语词（搬屎 / 搬史 / 搬石），**不因为 README 头部只显示重点就删减**。
