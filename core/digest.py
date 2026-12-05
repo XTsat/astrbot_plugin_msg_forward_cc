@@ -18,9 +18,12 @@
 
 池子随时间窗滚动：本轮发完后同一目标的下一个周期从发送时刻重新计时；池子随
 `digest.json` 落盘，重启 / 重载不丢已攒下的消息，错过的周期在启动后立即补发。
+规则目标在面板里改过时（规则标识随之变化），旧标识下的池子会按新目标并入
+（`_digest_reconcile_pools`），不会继续发往已删除的目标。
 """
 
 import asyncio
+import copy
 import secrets
 import time
 
@@ -264,7 +267,9 @@ def _digest_restore(self) -> None:
     """重启 / 重载后把磁盘上的汇总池恢复进内存。
 
     已过期的池子保留原 due_at（早于现在），worker 启动后第一个轮询就会把它发出去，
-    相当于「补发停机期间攒下的消息」，不会把一小时的积压永久压住。"""
+    相当于「补发停机期间攒下的消息」，不会把一小时的积压永久压住。
+    恢复完还会跑一次 `_digest_reconcile_pools`：停机 / 重载期间规则目标若被改过，
+    旧规则标识下的池子会按新目标并入，不会继续发往已删除的目标。"""
     stored = _digest_load(self)
     if not stored:
         return
@@ -308,6 +313,150 @@ def _digest_restore(self) -> None:
             f"✅ [astrbot_plugin_msg_forward_cc] 已从磁盘恢复 {restored} 条待汇总消息"
             f"（{len(pools)} 个汇总池）"
         )
+    # 规则目标可能在停机 / 重载期间被改过：把挂在旧规则标识下的池子并回现行规则
+    _digest_reconcile_pools(self)
+
+
+def _digest_rule_index(self) -> list[tuple[str, list[str], str, dict]]:
+    """当前配置里每条规则的四元组：(规则标识, 目标列表, 展示标签, 规则本身)。
+
+    只读 `self.config`，不依赖运行时状态，供汇总池校对（`_digest_reconcile_pools`）用。
+    停用的规则也列进来——规则只是暂时关掉时，其待汇总消息不该被当成孤儿丢掉。"""
+    index: list[tuple[str, list[str], str, dict]] = []
+    for idx, rule in enumerate(self.config.get("rules", []), start=1):
+        if not isinstance(rule, dict):
+            continue
+        index.append((
+            self._rule_key(rule),
+            self._umo_list(rule, "target_umo"),
+            f"#{idx}",
+            rule,
+        ))
+    return index
+
+
+def _digest_reconcile_pools(self) -> tuple[int, int]:
+    """把「规则标识已失效」的汇总池并回现行规则的同目标池，返回 (并入条数, 丢弃条数)。
+
+    规则标识 `_rule_key` 由「来源=>目标列表」派生：在面板里给规则增删目标后标识就变了，
+    改动前攒下的池子仍挂在旧标识下。若不管它，这些消息会继续按**旧目标**发出（哪怕该
+    目标已被删掉），`/mf digest status` 里也会多出一个同样标 `#1` 的池子，看起来像重复。
+
+    处理规则：
+    - 按来源找到对应的现行规则（来源也改了就退一步按目标是否仍被某条规则使用来找）；
+    - 把消息分摊进该规则每个目标的池子：目标还在 → 并进去、不丢；目标已删 → 不再往它发，
+      改由新目标接收（与「这条消息现在才到」的结果一致）；
+    - 找不到任何现行规则（规则整条被删）→ 丢弃这些消息并记警告，不再发给已删除的目标。
+    已在发送中（`_digest_inflight`）的池子跳过，留到下次重载再校对，避免与 flush 抢同一批消息。
+    """
+    pools = _digest_pools(self)
+    if not pools:
+        return 0, 0
+    # 配置里没有 rules 键说明配置还没读进来（不是「规则全删了」），无从校对，原样保留
+    if "rules" not in self.config:
+        return 0, 0
+    rules = _digest_rule_index(self)
+    valid_keys = {key for key, _targets, _label, _rule in rules}
+    inflight = getattr(self, "_digest_inflight", None)
+    if not isinstance(inflight, set):
+        inflight = set()
+    merged_total = 0
+    dropped_total = 0
+    changed = False
+    for key in list(pools.keys()):
+        pool = pools.get(key)
+        if not isinstance(pool, dict) or key in inflight:
+            continue
+        old_key = str(pool.get("rule_key") or "")
+        if old_key in valid_keys:
+            continue
+        items = [
+            it for it in (pool.get("items") or ())
+            if isinstance(it, dict) and it.get("chain")
+        ]
+        target = str(pool.get("target") or "")
+        pools.pop(key, None)
+        changed = True
+        if not items:
+            continue
+        old_sources, _sep, old_targets_text = old_key.partition("=>")
+        old_targets = [t for t in old_targets_text.split("|") if t]
+        candidates = [r for r in rules if r[0].partition("=>")[0] == old_sources]
+        if not candidates:
+            # 来源也改了 / 规则被删：退一步按「目标是否仍被某条规则使用」来猜
+            candidates = [r for r in rules if target in r[1]]
+        if not candidates:
+            dropped_total += len(items)
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 汇总池所属规则已不存在"
+                f"（{old_key or '?'} → {target or '?'}），丢弃其 {len(items)} 条待汇总消息"
+            )
+            continue
+        # 同一来源的规则可能不止一条：优先目标重合最多的，其次配置顺序靠前的
+        best = candidates[0]
+        best_overlap = -1
+        for cand in candidates:
+            overlap = len(set(old_targets) & set(cand[1]))
+            if overlap > best_overlap:
+                best, best_overlap = cand, overlap
+        new_key, new_targets, new_label, new_rule = best
+        if not new_targets:
+            dropped_total += len(items)
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 {new_label} 已没有目标会话，"
+                f"丢弃其旧汇总池的 {len(items)} 条待汇总消息（{target or '?'}）"
+            )
+            continue
+        minutes = max(
+            int(self._digest_interval_for(new_rule) or 0)
+            or int(pool.get("interval_minutes") or 0),
+            1,
+        )
+        daily_at = str(self._digest_daily_at_for(new_rule) or pool.get("daily_at") or "")
+        for new_target in new_targets:
+            dest_key = _digest_pool_key(new_key, new_target)
+            dest = pools.get(dest_key)
+            if not isinstance(dest, dict):
+                dest = {
+                    "rule_key": new_key,
+                    "rule_label": new_label,
+                    "target": new_target,
+                    "items": [],
+                    "due_at": float(pool.get("due_at") or 0.0),
+                    "interval_minutes": minutes,
+                    "daily_at": daily_at,
+                }
+                pools[dest_key] = dest
+            elif not dest.get("rule_label"):
+                dest["rule_label"] = new_label
+            dest_items = dest.setdefault("items", [])
+            seen = {it.get("uid") for it in dest_items if isinstance(it, dict)}
+            for it in items:
+                uid = it.get("uid")
+                if uid in seen:
+                    continue
+                seen.add(uid)
+                clone = dict(it)
+                # 同一批消息可能并进多个目标的池子，链必须各存一份：
+                # 发送前 `_prepare_chain_for_media_urls` 会就地改组件，共享会互相污染
+                clone["chain"] = copy.deepcopy(it.get("chain") or [])
+                dest_items.append(clone)
+                merged_total += 1
+            # 旧池若原本更早到点，按更早的时刻排，别把已到期的内容往后压一个周期
+            old_due = float(pool.get("due_at") or 0.0)
+            dest_due = float(dest.get("due_at") or 0.0)
+            if old_due and (not dest_due or old_due < dest_due):
+                dest["due_at"] = old_due
+        removed = [t for t in old_targets if t not in new_targets]
+        tail = "，不再发往已删除的目标" if removed else ""
+        logger.info(
+            f"✅ [astrbot_plugin_msg_forward_cc] 规则目标已调整：把旧汇总池"
+            f"（{old_key or '?'} → {target or '?'}）的 {len(items)} 条待汇总消息并入"
+            f" {new_label} 的 {len(new_targets)} 个目标池{tail}"
+        )
+    if changed:
+        _digest_save(self, force=True)
+    return merged_total, dropped_total
 
 
 def _digest_clear(self) -> int:

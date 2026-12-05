@@ -371,8 +371,15 @@ class MsgForward(star.Star):
         removed = rules.pop(idx)
         self.config["rules"] = rules
         self.config.save_config()
+        # 规则没了，它的待汇总池不该再发给已删除的目标：按现行规则校对一次
+        merged, dropped = self._digest_reconcile_pools()
+        tail = ""
+        if dropped:
+            tail = f"；其待汇总的 {dropped} 条消息已一并丢弃"
+        elif merged:
+            tail = "；其待汇总消息已并入同来源规则的汇总池"
         yield event.plain_result(
-            f"🗑️ 已删除规则 #{rid}（{self._rule_name(removed)}）"
+            f"🗑️ 已删除规则 #{rid}（{self._rule_name(removed)}）{tail}"
         )
 
     def _get_rule(self, rid: str):
@@ -1741,6 +1748,9 @@ class MsgForward(star.Star):
     def _digest_restore(self) -> None:
         return _digest._digest_restore(self)
 
+    def _digest_reconcile_pools(self) -> tuple[int, int]:
+        return _digest._digest_reconcile_pools(self)
+
     async def _digest_worker(self):
         return await _digest._digest_worker(self)
 
@@ -2013,7 +2023,13 @@ class MsgForward(star.Star):
         removed = rules.pop(idx)
         self.config["rules"] = rules
         self.config.save_config()
-        return f"已删除规则 #{rid}（{self._rule_name(removed)}）。"
+        merged, dropped = self._digest_reconcile_pools()
+        tail = ""
+        if dropped:
+            tail = f"其待汇总的 {dropped} 条消息已一并丢弃。"
+        elif merged:
+            tail = "其待汇总消息已并入同来源规则的汇总池。"
+        return f"已删除规则 #{rid}（{self._rule_name(removed)}）。{tail}"
 
     async def terminate(self):
         if self._queue_worker_task is not None:

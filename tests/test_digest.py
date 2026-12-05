@@ -810,3 +810,88 @@ class TestPersistenceThrottle:
         restored.digest_file = p.digest_file
         restored._digest_restore()
         assert restored._digest_total_count() == 2
+
+
+class TestRuleTargetChange:
+    """规则改目标后（规则标识随之变化）：旧池子应按新目标并入，不再发给已删目标。"""
+
+    OLD_KEY = "qq-main:GroupMessage:111=>qq-main:GroupMessage:222"
+
+    async def test_pending_pool_follows_new_targets(self, tmp_path):
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key=self.OLD_KEY,
+                              interval_minutes=60)
+        digest_mod._digest_save(p, force=True)  # 入池落盘按 2s 节流，这里强制写全
+        # 重载后规则变成两个目标（222 + 333）
+        restored = make_plugin({
+            "rules": [make_rule(target_umo=f"{TARGET}\nqq-main:GroupMessage:333")],
+        })
+        restored.digest_file = p.digest_file
+        restored._digest_restore()
+
+        new_key = "qq-main:GroupMessage:111=>qq-main:GroupMessage:222|qq-main:GroupMessage:333"
+        assert set(restored._digest_pool_store) == {
+            f"{new_key}=>{TARGET}",
+            f"{new_key}=>qq-main:GroupMessage:333",
+        }, "旧池子应并成新规则两个目标的池子"
+        assert restored._digest_total_count() == 4, "两条消息分别进两个目标池，一条都不能丢"
+        for pool in restored._digest_pool_store.values():
+            assert len(pool["items"]) == 2
+            assert pool["rule_label"] == "#1"
+
+    async def test_removed_target_gets_nothing(self, tmp_path):
+        old_key = ("qq-main:GroupMessage:111=>qq-main:GroupMessage:222"
+                   "|qq-main:GroupMessage:333")
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key=old_key, interval_minutes=60)
+        p._digest_enqueue("qq-main:GroupMessage:333", [Plain(text="b")], "",
+                          rule_key=old_key, interval_minutes=60)
+        digest_mod._digest_save(p, force=True)
+        # 重载后规则只剩 222：333 的记录不该再发给 333
+        restored = make_plugin({"rules": [make_rule()]})
+        restored.digest_file = p.digest_file
+        restored._digest_restore()
+
+        new_key = "qq-main:GroupMessage:111=>qq-main:GroupMessage:222"
+        assert set(restored._digest_pool_store) == {f"{new_key}=>{TARGET}"}
+        texts = []
+        for pool in restored._digest_pool_store.values():
+            for it in pool["items"]:
+                texts.extend(c.text for c in it["chain"] if isinstance(c, Plain))
+        assert sorted(texts) == ["a", "b"], "内容不丢，但只进现存的目标池"
+
+    def test_orphan_pool_dropped_when_rule_deleted(self):
+        p = make_plugin({"rules": []})
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key=self.OLD_KEY,
+                          interval_minutes=60)
+        merged, dropped = p._digest_reconcile_pools()
+        assert (merged, dropped) == (0, 1)
+        assert p._digest_total_count() == 0, "规则被删后其待汇总消息丢弃，不再发给旧目标"
+
+    def test_valid_pool_is_left_alone(self):
+        key = "qq-main:GroupMessage:111=>qq-main:GroupMessage:222"
+        p = make_plugin({"rules": [make_rule()]})
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key=key, interval_minutes=60)
+        merged, dropped = p._digest_reconcile_pools()
+        assert (merged, dropped) == (0, 0)
+        assert p._digest_total_count() == 1
+
+    async def test_merged_items_are_independent_copies(self, tmp_path):
+        """同一批消息并进多个目标池时，链必须各存一份（发送前会就地改媒体组件）。"""
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key=self.OLD_KEY,
+                          interval_minutes=60)
+        digest_mod._digest_save(p, force=True)
+        restored = make_plugin({
+            "rules": [make_rule(target_umo=f"{TARGET}\nqq-main:GroupMessage:333")],
+        })
+        restored.digest_file = p.digest_file
+        restored._digest_restore()
+        chains = [pool["items"][0]["chain"] for pool in restored._digest_pool_store.values()]
+        assert len(chains) == 2
+        assert chains[0] is not chains[1], "两个目标池不能共用同一个链对象"
+        assert chains[0][0] is not chains[1][0]
