@@ -76,8 +76,10 @@ class _PacedQueue(asyncio.Queue):
 
     def __init__(self, maxsize: int = 0) -> None:
         super().__init__(maxsize)
-        # 本桶最后一条消息的计划发送时刻（per_message 累加用；0 = 还没排过）
+        # 本桶最后一批的计划发送时刻（per_message 累加用；0 = 还没排过）
         self.last_due: float = 0.0
+        # 最后一批的批次标识（同一条源消息的多个目标共享同一个计划时刻）
+        self.last_batch: str = ""
 
     def head_due(self) -> float:
         """队首条目的计划发送时刻（单调时钟；空队列返回 0.0）。"""
@@ -89,6 +91,43 @@ class _PacedQueue(asyncio.Queue):
             return float((items[0] or {}).get("due_at") or 0.0)
         except (TypeError, ValueError, AttributeError):
             return 0.0
+
+    def head_batch(self) -> str:
+        """队首条目的批次标识（空串表示这条自己单独成批）。"""
+        items = getattr(self, "_queue", None)
+        if not items:
+            return ""
+        try:
+            return str((items[0] or {}).get("batch") or "")
+        except AttributeError:
+            return ""
+
+    def pop_batch(self) -> list[dict]:
+        """取出队首所属批次的全部条目（同一条源消息的全部目标），按入队顺序返回。
+
+        批次标识为空时只取队首一条（旧行为：每条各自限速）。同批条目之间可能被
+        其他消息的入队插进来（目标循环里有 await），因此按标识筛选而不是只看队首；
+        取出顺序仍保持队列顺序，保证目标发送顺序与规则里的配置顺序一致。"""
+        items = getattr(self, "_queue", None)
+        if not items:
+            return []
+        batch = self.head_batch()
+        if not batch:
+            try:
+                return [self.get_nowait()]
+            except asyncio.QueueEmpty:
+                return []
+        picked: list[dict] = []
+        for idx in range(len(items) - 1, -1, -1):
+            item = items[idx] or {}
+            if str(item.get("batch") or "") == batch:
+                picked.append(item)
+                del items[idx]
+        picked.reverse()
+        # 与 put_nowait 的计数配平（本模块不使用 join()，仅为保持内部计数一致）
+        for _ in picked:
+            self.task_done()
+        return picked
 
 
 def _clear_media_cache(self) -> int | None:
@@ -238,6 +277,7 @@ def _queue_status_text(self) -> str:
         f"  队列总上限：{'无限制' if max_size <= 0 else str(max_size) + ' 条'}",
         f"  媒体本地化：{self._queue_localize_label()}",
         f"  节奏模式：{self._queue_pacing_label()}",
+        f"  多目标同批发送：{self._queue_batch_label()}",
         f"  媒体缓存保留：{retention} 小时",
         f"  当前积压：{pending} 条",
     ]
@@ -395,16 +435,21 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
                   use_proxy: bool, proxy_url, rule_key: str = "", rule_label: str = "",
                   native_forward: dict | None = None,
                   card_rebuilt_chain: list | None = None,
-                  arrived_at: float | None = None):
+                  arrived_at: float | None = None, batch: str = ""):
     """把一次转发任务加入发送队列，交由后台 worker 按间隔依次发送。
 
     同时保存兜底所需的信息，供发送失败时在 worker 内本地化媒体后重试。
     入队前依次检查两级上限，任一达到即拒绝入队并记录错误：
       1. 全局 queue_max_size —— 所有规则合计的队列总上限；
       2. 规则级 queue_max_size —— 本规则在队列中的独立积压上限（按 rule_key 归集）。
-    per_message 节奏模式下每条消息的「计划发送时刻」：队列空闲满一个间隔时取到达时刻
-    （直接发），否则 = max(到达时刻, 上一条计划时刻 + 间隔)；连发时即 90s、180s、
-    270s…。时刻入队时算好，之后重建 / 发送耗时多久都不改。arrived_at 缺省时退回入队时刻。
+
+    `batch` 是同一条源消息发往多个目标时共用的批次标识（`queue_batch_targets` 关闭
+    时忽略）：同批条目算一次发送节拍——worker 到点后把整批连续发出，间隔只在批与批
+    （下一条源消息）之间生效，3 个目标不再分别等 90s / 180s / 270s。
+
+    per_message 节奏模式下每批的「计划发送时刻」：队列空闲满一个间隔时取到达时刻
+    （直接发），否则 = max(到达时刻, 上一批计划时刻 + 间隔)；同批各目标共用这一时刻。
+    计划时刻入队时算好，之后重建 / 发送耗时多久都不改。arrived_at 缺省时退回入队时刻。
     入队后同步持久化到磁盘（queue.json），重启/重载后由 initialize 恢复。"""
     global_max = self._queue_global_max()
     if global_max > 0 and self._queue_total_size() >= global_max:
@@ -423,20 +468,27 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
                 f"本条消息被丢弃 → {target}。请调大该规则的 queue_max_size 或降低发送频率。"
             )
             return
-    # per_message：队列空闲满一个间隔（距上一条够久 / 还没发过）时这一条直接发；
-    # 否则等到「上一条计划时刻 + 间隔」。计划时刻入队时定死，连发时就是 90s、180s、
-    # 270s…；本地重建 / 发送慢只影响实际发出，不会把已排好的时刻继续推后
+    batch = str(batch or "") if self._queue_batch_targets() else ""
+    # per_message：队列空闲满一个间隔（距上一批够久 / 还没发过）时这一批直接发；
+    # 否则等到「上一批计划时刻 + 间隔」。同批（同一条源消息的多个目标）共用同一时刻，
+    # 计划时刻入队时定死，连发时就是 0s、90s、180s…；本地重建 / 发送慢只影响实际发出，
+    # 不会把已排好的时刻继续推后
     due_at = 0.0
     if self._queue_pacing_mode() == "per_message":
         anchor = arrived_at if arrived_at is not None else time.monotonic()
         q = self._rule_queue(rule_key)
         prev = q.last_due
-        due_at = (
-            anchor
-            if prev <= 0.0
-            else max(anchor, prev + max(0, interval))
-        )
-        q.last_due = due_at
+        if batch and q.last_batch == batch and prev > 0.0:
+            # 同一条源消息的后续目标：沿用这一批已排好的时刻，不再各加一个间隔
+            due_at = prev
+        else:
+            due_at = (
+                anchor
+                if prev <= 0.0
+                else max(anchor, prev + max(0, interval))
+            )
+            q.last_due = due_at
+            q.last_batch = batch
     uid = secrets.token_hex(8)
     item = {
         "uid": uid,
@@ -451,6 +503,8 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
         "use_proxy": use_proxy,
         "proxy_url": proxy_url,
         "rule_key": rule_key,
+        # 所属批次（同一条源消息的多个目标相同；空=单独成批）
+        "batch": batch,
         # 原生转发快路径所需的信息（协议端实例 ID + 源消息 ID）；
         # 为空表示该条不走快路径，直接按重建链发送
         "native_forward": native_forward or {},
@@ -476,6 +530,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             "use_proxy": use_proxy,
             "proxy_url": proxy_url,
             "rule_key": rule_key,
+            "batch": batch,
             "native_forward": native_forward or {},
             "card_rebuilt_chain": _serialize_chain(card_rebuilt_chain)
             if card_rebuilt_chain
@@ -564,6 +619,8 @@ def _restore_persisted_queue(self):
                 "use_proxy": bool(it.get("use_proxy", False)),
                 "proxy_url": it.get("proxy_url", None),
                 "rule_key": rk,
+                # 恢复批次：同一条源消息的多个目标重启后仍然一起发出
+                "batch": str(it.get("batch") or "") if self._queue_batch_targets() else "",
                 "native_forward": it.get("native_forward") or {},
                 "card_rebuilt_chain": _deserialize_chain(
                     it.get("card_rebuilt_chain") or [],
@@ -588,13 +645,17 @@ async def _queue_worker(self):
     """后台发送队列消费者：按规则（rule_key）分桶，各桶独立调度。
 
     每条规则一个 FIFO 桶，各自维护「下一次可发送时刻」（_rule_next_send），
-    到点才发送该桶的下一条——不同规则的间隔互不拖累：60s 的规则不会因
+    到点才发送该桶的下一批——不同规则的间隔互不拖累：60s 的规则不会因
     300s 的规则刚发过一条而被迫多等（旧版单一全局队列 + 统一 sleep 的
     头阻塞问题，见 __init__ 中 _rule_queues 注释）。桶内串行保序，
     不同规则之间并行发送、互不阻塞。
 
-    per_message 节奏模式按条目自带的计划时刻（入队时算好：空闲满一个间隔则立即发，
-    否则 = 上一条计划时刻 + 间隔）调度，到点就派发；桶内仍逐条串行，顺序不变。
+    一批 = 同一条源消息的全部目标（`_PacedQueue.pop_batch`）：同批各目标连续发出，
+    队列间隔只在批与批之间生效。`queue_batch_targets` 关闭时条目没有批次标识，
+    一批只有一条，即旧版「每个目标各等一次间隔」。
+
+    per_message 节奏模式按批次自带的计划时刻（入队时算好：空闲满一个间隔则立即发，
+    否则 = 上一批计划时刻 + 间隔）调度，到点就派发；桶内仍逐批串行，顺序不变。
 
     单条消息发送失败（含异常）只记录日志、不影响后续消息；整体用外层兜底，
     确保 worker 永不因单条消息或意外异常而退出，避免队列永久卡住。"""
@@ -604,24 +665,29 @@ async def _queue_worker(self):
             while self._queue_paused:
                 await asyncio.sleep(0.5)
             now = time.monotonic()
-            # 逐规则桶派发：到点才取一条。三种模式桶内都逐条串行（有一条在途就等它），
-            # 保证顺序；per_message 的累加排期因此也不会被打乱。
+            # 逐规则桶派发：到点才取一批。桶内串行（有一批在途就等它），保证顺序；
+            # per_message 的累加排期因此也不会被打乱。一批 = 同一条源消息的全部目标
+            # （`queue_batch_targets` 关闭或条目没有批次标识时，一批就只有一条）。
             dispatched = False
             next_at: float | None = None
             for bucket_key, q in list(self._rule_queues.items()):
                 if q.empty():
                     continue
                 if self._has_live_queue_task(bucket_key):
-                    # 这个桶还有一条在发：等它结束（结束时 set 唤醒）再取下一跳
+                    # 这个桶还有一批在发：等它结束（结束时 set 唤醒）再取下一批
                     continue
                 due = self._queue_due_at(bucket_key, q)
                 if due > now:
                     next_at = due if next_at is None else min(next_at, due)
                     continue
-                item = q.get_nowait()
-                self._dec_queue_count(item.get("rule_key", ""))
+                pop_batch = getattr(q, "pop_batch", None)
+                items = pop_batch() if callable(pop_batch) else [q.get_nowait()]
+                if not items:
+                    continue
+                for item in items:
+                    self._dec_queue_count(item.get("rule_key", ""))
                 task = asyncio.create_task(
-                    self._send_queue_item(bucket_key, item, now)
+                    self._send_queue_batch(bucket_key, items, now)
                 )
                 self._queue_tasks.setdefault(bucket_key, set()).add(task)
                 task.add_done_callback(
@@ -665,21 +731,25 @@ def _forget_queue_task(self, bucket_key: str, task: asyncio.Task) -> None:
         self._queue_tasks.pop(bucket_key, None)
 
 
-async def _send_queue_item(self, bucket_key: str, item: dict, send_started: float) -> None:
-    """发送某个规则桶里的单条消息，结束后更新该桶的下一次可发送时刻。
+async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_started: float) -> None:
+    """发送某个规则桶里的一批消息（同一条源消息的全部目标），结束后更新下一次可发送时刻。
 
-    失败只记录日志（与旧 worker 一致，单条失败不影响后续消息）；结束时唤醒
-    worker，让它立刻取该桶的下一条（或重算最近的到期时刻）。
+    批内各目标**连续发出**、彼此不再各等一个间隔（这就是「多目标同批发送」），顺序与
+    入队顺序一致；批与批之间才按 `queue_pacing_mode` 限速。每条的失败只记录日志
+    （`_send_queued_item` 内部已兜底），一条失败不影响批内其余目标。
+    结束时唤醒 worker，让它立刻取该桶的下一批（或重算最近的到期时刻）。
     per_message 模式下时刻记在条目自身的 due_at 上（入队时累加算好），桶级时刻
     不参与调度。"""
     try:
-        await self._send_queued_item(item)
-    except Exception as e:
-        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列发送异常: {e}")
+        for item in items:
+            try:
+                await self._send_queued_item(item)
+            except Exception as e:
+                logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列发送异常: {e}")
     finally:
         if self._queue_pacing_mode() != "per_message":
             self._rule_next_send[bucket_key] = self._queue_next_send_at(
-                bucket_key, send_started, item.get("interval", 0)
+                bucket_key, send_started, items[0].get("interval", 0) if items else 0
             )
         self._queue_wake.set()
 

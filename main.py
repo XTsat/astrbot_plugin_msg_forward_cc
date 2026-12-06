@@ -1582,6 +1582,7 @@ class MsgForward(star.Star):
         "queue_max_size": ("queue", "queue_max_size"),
         "queue_localize_media": ("queue", "queue_localize_media"),
         "queue_pacing_mode": ("queue", "queue_pacing_mode"),
+        "queue_batch_targets": ("queue", "queue_batch_targets"),
         "queue_media_retention_hours": ("queue", "queue_media_retention_hours"),
         "digest_enabled": ("queue", "digest_settings", "digest_enabled"),
         "default_digest_interval_minutes": ("queue", "digest_settings", "default_digest_interval_minutes"),
@@ -1642,6 +1643,12 @@ class MsgForward(star.Star):
     def _queue_pacing_label(self) -> str:
         return _config._queue_pacing_label(self)
 
+    def _queue_batch_targets(self) -> bool:
+        return _config._queue_batch_targets(self)
+
+    def _queue_batch_label(self) -> str:
+        return _config._queue_batch_label(self)
+
     def _queue_due_at(self, bucket_key: str, q) -> float:
         return _queue._queue_due_at(self, bucket_key, q)
 
@@ -1687,8 +1694,8 @@ class MsgForward(star.Star):
     async def _queue_flush_guard(self) -> None:
         return await _queue._queue_flush_guard(self)
 
-    def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None):
-        return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, native_forward, card_rebuilt_chain, arrived_at)
+    def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None, batch: str=''):
+        return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, native_forward, card_rebuilt_chain, arrived_at, batch)
 
     def _load_persisted_queue(self) -> list:
         return _queue._load_persisted_queue(self)
@@ -1711,8 +1718,8 @@ class MsgForward(star.Star):
     def _forget_queue_task(self, bucket_key: str, task: asyncio.Task) -> None:
         return _queue._forget_queue_task(self, bucket_key, task)
 
-    async def _send_queue_item(self, bucket_key: str, item: dict, send_started: float) -> None:
-        return await _queue._send_queue_item(self, bucket_key, item, send_started)
+    async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_started: float) -> None:
+        return await _queue._send_queue_batch(self, bucket_key, items, send_started)
 
     async def _card_rebuilt_chain_for_queue(self, event, sanitized_chain, target: str, at_lookup: bool, at_passthrough: set, header_text: str) -> list | None:
         return await _queue._card_rebuilt_chain_for_queue(self, event, sanitized_chain, target, at_lookup, at_passthrough, header_text)

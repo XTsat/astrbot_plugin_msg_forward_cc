@@ -1,3 +1,4 @@
+import secrets
 import time
 
 from astrbot.api.event import AstrMessageEvent
@@ -198,6 +199,10 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
             at_lookup = self._should_at_lookup(rule) and "at" in allowed
             fallback_chain = None
 
+            # 多目标同批发送：同一条源消息的全部目标共用一个批次标识（一条规则一条消息
+            # 一个批次），队列 worker 据此把它们当成一次发送节拍，不再每个目标各等一个间隔
+            batch_id = f"{rule_key}#{secrets.token_hex(4)}"
+
             # 逐目标发送：一个目标失败不影响其他目标（冷却按 源|目标 对记录）
             for target in targets:
                 cd_key = f"{source_umo}|{target}"
@@ -356,6 +361,9 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         native_forward=queue_native_info,
                         card_rebuilt_chain=card_rebuilt,
                         arrived_at=arrived_at,
+                        # 同一条源消息的全部目标共用一个批次：到点一起发出，
+                        # 队列间隔只在两条源消息之间生效（queue_batch_targets 关闭时被忽略）
+                        batch=batch_id,
                     )
                     continue
                 if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):

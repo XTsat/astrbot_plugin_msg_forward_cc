@@ -523,10 +523,26 @@ def _queue_pacing_mode(self) -> str:
 def _queue_pacing_label(self) -> str:
     """队列发送节奏模式的中文展示（/mf queue status 用）。"""
     return {
-        "finish": "排队逐条发，发完再等满间隔",
-        "start": "排队逐条发，从开始发送算间隔",
-        "per_message": "空闲满一个间隔直接发，否则每条按间隔累加等",
-    }.get(self._queue_pacing_mode(), "排队逐条发，从开始发送算间隔")
+        "finish": "排队逐批发，发完再等满间隔",
+        "start": "排队逐批发，从开始发送算间隔",
+        "per_message": "空闲满一个间隔直接发，否则每批按间隔累加等",
+    }.get(self._queue_pacing_mode(), "排队逐批发，从开始发送算间隔")
+
+
+def _queue_batch_targets(self) -> bool:
+    """多目标同批发送（配置 queue_batch_targets，默认开启）。
+
+    开启时同一条源消息发往多个目标算「一批」：批内各目标连续发出（彼此不再各等
+    一个间隔），队列间隔只在两条源消息之间生效；关闭时沿用旧行为，每个目标各占
+    一次间隔（90s、180s、270s…），发送更分散、更不容易触发协议端风控。"""
+    return self._conf_bool("queue_batch_targets", True)
+
+
+def _queue_batch_label(self) -> str:
+    """多目标同批发送的中文展示（/mf queue status 用）。"""
+    if self._queue_batch_targets():
+        return "🟢 开（同一消息的多个目标一起发，间隔按消息算）"
+    return "⛔ 关（每个目标各等一次间隔）"
 
 
 def _digest_interval_for(self, rule: dict) -> int:
