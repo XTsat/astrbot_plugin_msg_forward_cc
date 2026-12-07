@@ -61,7 +61,9 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
         at_passthrough = _at_passthrough_platforms(
             self._conf_get("at_passthrough_extra_platforms", [])
         )
-        now = time.time()
+        # 同一条源消息发往多个目标时共享的标识：定时汇总按目标分池，规则目标变更
+        # 校对时靠它识别「这些是同一批消息的副本」，避免重复投递
+        digest_msg_id = f"{source_umo}#{time.time_ns()}#{secrets.token_hex(3)}"
 
         for rid, rule in rules:
             targets = self._umo_list(rule, "target_umo")
@@ -178,9 +180,13 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
 
             # 来源头：仅当「文字」在选中类型中才前置（hide_header 时始终不前置）。
             # 只转发图片/视频等纯媒体时，消息里不含任何文字，来源头也不附带。
+            # 头有两种形态：与正文拼在同一条消息里时补「\n\n\u200b」防连续换行；
+            # 单独成一条消息发送时必须去掉这个尾巴，否则目标端会多出两个空行
+            # 和不可见字符（原生转发、队列原生、汇总逐条都会单独发头）。
             header_text = ""
             if _should_attach_header(rule, allowed):
                 header_text = self._format_origin_header(event, source_umo) + "\n\n\u200b"
+            header_solo = header_text.rstrip("\n\u200b")
 
             # 是否含媒体组件（含合并转发节点内的媒体，决定失败时是否值得本地化后重试）。
             # 节点内媒体要展开后才看得见，故按需计算，命中原生转发时不触发展开。
@@ -235,7 +241,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     else None
                 )
                 if native_ready and queue_interval <= 0 and (digest_also_send or not digest_active):
-                    if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):
+                    if cooldown_sec > 0 and time.time() < self._cooldowns.get(cd_key, 0):
                         continue
                     header_ok = True
                     if header_text:
@@ -243,7 +249,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         # 发送），这里保持一致：先发头，再让协议端转发记录
                         try:
                             await self.context.send_message(
-                                target, event.chain_result([Plain(text=header_text)])
+                                target, event.chain_result([Plain(text=header_solo)])
                             )
                             header_sent = True
                         except Exception as e:
@@ -256,7 +262,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             )
                     if header_ok and await self._send_native_forward(event, target):
                         if cooldown_sec > 0:
-                            self._cooldowns[cd_key] = now + cooldown_sec
+                            self._cooldowns[cd_key] = time.time() + cooldown_sec
                         continue
                     # 原生转发失败（或来源头没发出去）→ 落到下面的重建链路。
                     # 卡片是否还原由 forward_card_auto_rebuild 统一决定，
@@ -310,10 +316,13 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                 f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总消息媒体本地化失败，"
                                 f"按原链入池（到点发送失败会重试）：{e}"
                             )
+                    # 池内条目在逐条 / 原生路径上会单独发头，传无尾版本
                     self._digest_enqueue(
-                        target, digest_chain, header_text,
+                        target, digest_chain, header_solo,
                         rule_key=rule_key, rule_label=f"#{rid}",
+                        rule_name=str(rule.get("remark") or "").strip(),
                         source_umo=source_umo,
+                        msg_id=digest_msg_id,
                         sender_name=str(event.get_sender_name() or ""),
                         sender_id=str(event.get_sender_id() or ""),
                         interval_minutes=digest_minutes, daily_at=digest_daily_at,
@@ -351,11 +360,17 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     if queue_native_info:
                         card_rebuilt = await self._card_rebuilt_chain_for_queue(
                             event, sanitized_chain, target, at_lookup,
-                            at_passthrough, header_text,
+                            at_passthrough,
                         )
+                    # 来源头必须并进入队链：worker 首次发送只发 result.chain，
+                    # 头单独存在 header_text 里时只有原生转发与失败兜底才会补发，
+                    # 正常重建链会整条丢掉来源信息（与 `_restore_persisted_queue` 对齐）
+                    queued_chain = (
+                        [Plain(text=header_text)] + queue_chain if header_text else queue_chain
+                    )
                     self._enqueue_send(
-                        target, event.chain_result(queue_chain), queue_interval,
-                        base_chain, header_text, await _has_media(),
+                        target, event.chain_result(queued_chain), queue_interval,
+                        base_chain, header_solo, await _has_media(),
                         use_proxy, proxy_url,
                         rule_key=rule_key, rule_label=f"#{rid}",
                         native_forward=queue_native_info,
@@ -366,13 +381,13 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         batch=batch_id,
                     )
                     continue
-                if cooldown_sec > 0 and now < self._cooldowns.get(cd_key, 0):
+                if cooldown_sec > 0 and time.time() < self._cooldowns.get(cd_key, 0):
                     continue
                 try:
                     await self.context.send_message(target, event.chain_result(new_chain))
-                    # 转发成功后设置冷却
+                    # 转发成功后设置冷却（现取时间：展开/下载可能已花掉几十秒）
                     if cooldown_sec > 0:
-                        self._cooldowns[cd_key] = now + cooldown_sec
+                        self._cooldowns[cd_key] = time.time() + cooldown_sec
                 except ValueError as e:
                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，转发失败: {e}")
                 except Exception as e:
@@ -386,30 +401,37 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         )
                         if sent_ok:
                             if cooldown_sec > 0:
-                                self._cooldowns[cd_key] = now + cooldown_sec
+                                self._cooldowns[cd_key] = time.time() + cooldown_sec
                             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发超时（{first_err}），延迟后重试成功")
                     if not sent_ok:
-                        # 第一层降级：AstrBot 核心重新本地化所有媒体
+                        # 第一层降级：AstrBot 核心重新本地化所有媒体。
+                        # 必须以 `base_chain`（已做 At 策略与跨平台降级）为底，
+                        # 不能用 `_filtered_chain()`：那会把真实 At 与 Nodes 原样带回，
+                        # 跨平台目标必然再失败、QQ 系还可能触发成员查询超时。
+                        # 缓存里只存「无头的媒体链」，头按当前目标的 header 状态现拼。
                         try:
                             if fallback_chain is None:
-                                # 用展开后的链：filtered_chain 里还留着源会话的 Forward，
-                                # 媒体本地化对它无效
-                                prepared = await _prepare_chain_for_forward(await _filtered_chain())
-                                fallback_chain = prepared if not target_header else [Plain(text=target_header)] + prepared
-                            await self.context.send_message(target, event.chain_result(fallback_chain))
+                                fallback_chain = await _prepare_chain_for_forward(
+                                    base_chain, use_proxy=use_proxy, proxy_url=proxy_url,
+                                )
+                            fallback_out = (
+                                fallback_chain if not target_header
+                                else [Plain(text=target_header)] + fallback_chain
+                            )
+                            await self.context.send_message(target, event.chain_result(fallback_out))
                             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发首次失败（{e}），已重新本地化媒体后重试成功")
                             if cooldown_sec > 0:
-                                self._cooldowns[cd_key] = now + cooldown_sec
+                                self._cooldowns[cd_key] = time.time() + cooldown_sec
                         except Exception as e2:
                             # 第二层降级：远程 URL 媒体
                             if await _has_media():
                                 try:
-                                    localized = await _prepare_chain_fallback(await _filtered_chain(), use_proxy=use_proxy, proxy_url=proxy_url)
+                                    localized = await _prepare_chain_fallback(base_chain, use_proxy=use_proxy, proxy_url=proxy_url)
                                     fb_chain = localized if not target_header else [Plain(text=target_header)] + localized
                                     await self.context.send_message(target, event.chain_result(fb_chain))
                                     logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 转发二次降级，已通过远程 URL 本地化后重试成功")
                                     if cooldown_sec > 0:
-                                        self._cooldowns[cd_key] = now + cooldown_sec
+                                        self._cooldowns[cd_key] = time.time() + cooldown_sec
                                 except Exception as e3:
                                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败（本地化重试后仍失败）: {e3}")
                             else:

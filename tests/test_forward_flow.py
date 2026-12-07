@@ -124,6 +124,25 @@ class TestNativeForwardRespectsContentTypes:
         assert native_calls(bot) == []
 
 
+class TestOriginHeaderTemplate:
+    """来源信息头模板：正常占位符可用，坏占位符降级为默认文案而不是中断转发。"""
+
+    def _header(self, template: str) -> str:
+        p = make_plugin({"basic": {"header_template": template}})
+        event = FakeEvent([Plain(text="x")])
+        return p._format_origin_header(event, "qq-main:GroupMessage:111")
+
+    def test_valid_template_is_rendered(self):
+        header = self._header("[{time}] {sender_name}@{platform}")
+        assert header.startswith("[")
+        assert "tester@aiocqhttp" in header
+
+    def test_unknown_placeholder_falls_back_to_default(self):
+        header = self._header("{unknown} {sender_name}")
+        assert header.startswith("[转发] tester"), "坏模板应降级为默认文案"
+        assert "{unknown}" not in header
+
+
 class TestQueueNativeForward:
     """A2：队列模式也先试原生转发，失败再回退重建。
 
@@ -225,19 +244,47 @@ class TestQueueNativeForward:
         }
         assert await p._send_queued_native(item) is False
 
-    async def test_worker_header_failure_falls_back(self):
+    async def test_worker_sends_header_after_native_success(self):
+        """原生转发只搬记录本体，来源头由 `_send_queued_item` 补发一次。
+
+        头失败不再阻断记录（记录内容更重要），也不会重复发头。
+        """
         bot = FakeBot()
-        p = make_plugin({"rules": [make_rule()]}, ctx=FakeCtx(fail_first=1))
+        p = make_plugin({"rules": [make_rule()]}, ctx=FakeCtx())
         p._bot_of_platform = lambda pid: bot
+        sent: list[list[str]] = []
+
+        async def fake_send(target, result):
+            sent.append([
+                getattr(c, "text", type(c).__name__) for c in getattr(result, "chain", [])
+            ])
+
+        p.context.send_message = fake_send
+        p._remove_persisted_item = lambda uid: None
         item = {
             "target": "qq-main:GroupMessage:222",
-            "result": None,
+            "result": FakeEvent([], FakeBot()).chain_result([Plain(text="x")]),
             "uid": "u1",
             "header_text": "[转发] someone",
             "native_forward": {"platform_id": "qq-main", "message_id": "777"},
         }
-        assert await p._send_queued_native(item) is False
-        assert native_calls(bot) == []
+        await p._send_queued_item(item)
+        assert native_calls(bot) == ["forward_group_single_msg"]
+        assert sent == [["[转发] someone"]], "原生成功后只应补发一条来源头"
+
+    async def test_queue_rebuild_chain_includes_header(self):
+        """队列重建链不带头会被整条丢掉来源信息：入队时就必须并进去。"""
+        p = make_plugin({
+            "rules": [make_rule(hide_header=False, queue_interval_seconds=60)],
+            "queue": {"queue_enabled": True},
+        })
+        captured: dict = {}
+        p._enqueue_send = lambda *a, **k: captured.update({"args": a, "kwargs": k})
+        await p.forward_message(FakeEvent([Plain(text="hello")]))
+        raw = captured["args"][1]
+        chain = getattr(raw, "chain", raw)
+        assert isinstance(chain[0], Plain) and "tester" in chain[0].text, "队列入队链应以来源头开头"
+        assert captured["args"][4], "header_text 仍需保留（原生转发路径用）"
 
     async def test_send_queued_item_uses_native_before_send(self):
         """锁住 worker 侧的调用点：_send_queued_item 必须先试原生转发。"""

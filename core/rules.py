@@ -1,7 +1,16 @@
+import time
+
+from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 
 from ..domain.constants import CONTENT_TYPES, _SENDER_FILTER_MODES, _SENDER_FILTER_MODE_TEXT
 from .filters import _sender_filter_mode, _unwrap_sender_entries
+
+# /mf list 的标记图例：标记多且不自解释，末尾补一行
+_RULE_MARKER_LEGEND = (
+    "\n标记：⛔停用 🔒隐藏来源 ❄冷却 ⏱汇总周期 ⏳队列间隔 "
+    "📮队列上限 🔔@反查 📦内容类型 👤用户名单"
+)
 
 
 def _format_origin_header(self, event: AstrMessageEvent, umo: str) -> str:
@@ -42,15 +51,34 @@ def _format_origin_header(self, event: AstrMessageEvent, umo: str) -> str:
 
     # 使用配置中的模板
     template = self._conf_get("header_template", "").strip()
+    header = ""
     if template:
-        header = template.format(
-            sender_name=sender_name,
-            sender_id=sender_id,
-            platform=source_platform_human,
-            msg_type=msg_type_human,
-            conversation_id=conversation_id,
-        )
-    else:
+        try:
+            header = template.format(
+                sender_name=sender_name,
+                sender_id=sender_id,
+                platform=source_platform_human,
+                msg_type=msg_type_human,
+                conversation_id=conversation_id,
+                time=time.strftime("%H:%M"),
+            )
+        except (KeyError, IndexError, ValueError) as e:
+            # 模板里出现未支持的占位符 / 孤立花括号时 `str.format` 会抛异常。
+            # 不能让一条坏模板把整条事件的转发全部中断（异常会冒到最外层），
+            # 这里降级为默认文案并只告警一次。
+            warned = getattr(self, "_header_template_warned", None)
+            if not isinstance(warned, set):
+                warned = self._header_template_warned = set()
+            if template not in warned:
+                warned.add(template)
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 来源信息头模板里的占位符无法解析（{e}），"
+                    f"本条及后续消息改用默认文案；可用变量："
+                    f"{{sender_name}} {{sender_id}} {{platform}} {{msg_type}} "
+                    f"{{conversation_id}} {{time}}"
+                )
+            header = ""
+    if not header:
         header = (
             f"[转发] {sender_name} ({sender_id})\n"
             f"来自 {source_platform_human} 的 {msg_type_human}（ID: {conversation_id}）消息"
@@ -115,18 +143,21 @@ def _format_rules(self, items) -> list:
     （list 传原始编号，listall 传 1..n 递增编号）。"""
     lines = []
     for idx, r in items:
-        en_status = "🟢" if r.get("enabled", True) else "⛔"
-        hide_status = "🔒" if r.get("hide_header", False) else "🔓"
+        # 默认状态（启用、未隐藏）不打印，只有异常态才显示，避免每行都是 🟢🔓 噪音
+        en_status = "" if r.get("enabled", True) else "⛔ 已停用"
+        hide_status = "🔒" if r.get("hide_header", False) else ""
         cd = self._cooldown_for(r)
         qi = self._queue_interval_for(r)
         qi_str = f"⏳{qi}s" if qi > 0 else ""
         # 定时汇总周期：> 0 时消息进汇总池，按周期合并成一条聊天记录发出
         di = self._digest_interval_for(r)
         di_str = f"⏱{di}分钟" if di > 0 else ""
-        # 汇总 / 队列模式下冷却检查被跳过（两个分支都先于冷却检查 continue），标记失效避免误判
+        # 汇总 / 队列模式下冷却检查被跳过（两个分支都先于冷却检查 continue），标记失效避免误判。
+        # 定时汇总开启「同时照常转发」时消息仍走普通流程、冷却照常生效，不能标失效。
+        digest_only = di > 0 and not self._digest_also_send(r)
         if cd <= 0:
             cd_str = ""
-        elif di > 0:
+        elif digest_only:
             cd_str = "❄失效(定时汇总中)"
         else:
             cd_str = "❄失效(队列中)" if self._cooldown_ignored(r) else f"❄{cd}s"
@@ -152,6 +183,13 @@ def _format_rules(self, items) -> list:
             sf_str = ""
         parts = [en_status, f"#{idx}", self._rule_name(r), hide_status, cd_str, di_str, qi_str, qmax_str, at_str, ct_str, sf_str]
         lines.append(" ".join(p for p in parts if p))
+        # 第二行只放「源 → 目标」：备注名会盖掉两端信息，窄屏上又放不进同一行
+        srcs = self._umo_list(r, "source_umo")
+        dsts = self._umo_list(r, "target_umo")
+        if srcs or dsts:
+            src_txt = "、".join(srcs) if srcs else "?"
+            dst_txt = "、".join(dsts) if dsts else "?"
+            lines.append(f"    {src_txt} → {dst_txt}")
     return lines
 
 
@@ -203,6 +241,7 @@ def _rules_view_text(self, current_umo: str, show_all: bool = False) -> str:
             return "📭 暂无规则"
         lines = ["📜 所有转发规则："]
         lines.extend(self._format_rules(list(enumerate(rules, start=1))))
+        lines.append(_RULE_MARKER_LEGEND)
         return "\n".join(lines)
     matched = [
         (idx, r)
@@ -213,4 +252,5 @@ def _rules_view_text(self, current_umo: str, show_all: bool = False) -> str:
         return f"📭 当前会话 {current_umo} 没有规则"
     lines = [f"📜 当前会话({current_umo}) 的规则："]
     lines.extend(self._format_rules(matched))
+    lines.append(_RULE_MARKER_LEGEND)
     return "\n".join(lines)

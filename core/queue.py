@@ -2,9 +2,10 @@ import asyncio
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from astrbot.api import logger
-from astrbot.core.message.components import Plain
+from astrbot.core.message.components import Node, Nodes, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
 from ..domain.constants import (
@@ -14,7 +15,7 @@ from ..domain.constants import (
 )
 from .serialize import _deserialize_chain, _serialize_chain
 from .forward import _expand_forward_components, _native_forward_message_id, _onebot_bot_of
-from ..utils.media import _get_media_cache_dir, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
+from ..utils.media import _get_media_cache_dir, _local_media_path_of, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
 from .chain import _sanitize_at_chain_for_target, _textify_at_chain
 from ..utils.jsonio import load_json, save_json
 
@@ -130,10 +131,39 @@ class _PacedQueue(asyncio.Queue):
         return picked
 
 
-def _clear_media_cache(self) -> int | None:
-    """清空队列媒体缓存目录（AstrBot data 目录下 media/）下的所有文件。
+def _remove_media_files(paths) -> int:
+    """删除给定的媒体缓存文件，返回实际删除数（不存在的跳过）。
 
-    返回删除的文件数；目录不存在时返回 None（表示无缓存可清理）。"""
+    只允许删媒体缓存目录内的文件：调用方传进来的路径可能来自旧配置或
+    外部拼装，越界路径一律跳过，避免误删。"""
+    if not paths:
+        return 0
+    try:
+        cache_root = _get_media_cache_dir().resolve()
+    except OSError:
+        return 0
+    deleted = 0
+    for raw in set(paths):
+        try:
+            path = Path(raw).resolve()
+            path.relative_to(cache_root)
+        except (OSError, ValueError):
+            continue
+        try:
+            if path.is_file():
+                path.unlink()
+                deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
+def _clear_media_cache(self) -> int | None:
+    """清空媒体缓存目录（AstrBot data 目录下 media/）下的所有文件。
+
+    返回删除的文件数；目录不存在时返回 None（表示无缓存可清理）。
+    注意：该目录**与定时汇总池共用**，`/mf queue clear` 不能调它——那边只删
+    队列条目自己引用的文件（`_remove_media_files`）。这里只供启动清理使用。"""
     tmp_dir = _get_media_cache_dir()
     if not tmp_dir.exists():
         return None
@@ -357,6 +387,14 @@ def _start_queue_flush(self) -> int:
     if self._queue_paused:
         self._queue_paused = False
     self._queue_flush_force = True
+    # 只对「触发时已在队列里的条目」放行、也只等这些发完：否则持续流量下队列永远不空，
+    # 释放条件永远不成立，所有新消息会一直绕过间隔（最长拖到 10 分钟兜底）
+    snapshot = set(getattr(self, "_queue_flush_uids", set()) or set())
+    for q in self._rule_queues.values():
+        for item in list(getattr(q, "_queue", []) or []):
+            if isinstance(item, dict) and item.get("uid"):
+                snapshot.add(item["uid"])
+    self._queue_flush_uids = snapshot
     # 清掉已有的桶级下次发送时刻，避免首次派发仍被旧时刻挡住
     for k in list(self._rule_next_send.keys()):
         self._rule_next_send[k] = 0.0
@@ -375,7 +413,7 @@ async def _queue_flush_guard(self) -> None:
     所有新消息都会绕过间隔节流）。"""
     deadline = time.monotonic() + 600
     try:
-        while self._queue_total_size() > 0 or any(
+        while self._flush_snapshot_pending() or any(
             self._has_live_queue_task(k) for k in list(self._rule_queues.keys())
         ):
             if time.monotonic() > deadline:
@@ -393,16 +431,59 @@ async def _queue_flush_guard(self) -> None:
         )
     finally:
         self._queue_flush_force = False
+        self._queue_flush_uids = set()
         self._queue_wake.set()
-        logger.info("[astrbot_plugin_msg_forward_cc] 发送队列立即排空已完成")
+        logger.info("✅ [astrbot_plugin_msg_forward_cc] 发送队列立即排空已完成")
+
+
+def _media_files_of_chain(chain, out: set) -> None:
+    """收集链中媒体组件引用的本地缓存文件（含合并转发节点内媒体）。"""
+    for comp in chain or ():
+        path = _local_media_path_of(comp)
+        if path:
+            out.add(path)
+        if isinstance(comp, (Node, Nodes)):
+            if isinstance(comp, Node):
+                _media_files_of_chain(comp.content or [], out)
+            else:
+                for node in comp.nodes:
+                    _media_files_of_chain(node.content or [], out)
+
+
+def _flush_snapshot_pending(self) -> bool:
+    """「立即排空」触发时快照的条目是否还有没发出去的。
+
+    只看快照而不是「队列是否空」：flush 期间新入队的消息不该延长不限速窗口。"""
+    uids = getattr(self, "_queue_flush_uids", None)
+    if not uids:
+        return False
+    alive = set()
+    for q in self._rule_queues.values():
+        for item in list(getattr(q, "_queue", []) or []):
+            if isinstance(item, dict):
+                alive.add(item.get("uid"))
+    return bool(set(uids) & alive)
 
 
 def _clear_queue_now(self) -> tuple[int, int | None]:
     """清空发送队列全部积压并清理媒体缓存。
 
     返回 (丢弃条数, 删除的缓存文件数或 None)。供 /mf queue clear 与 LLM 工具复用。
-    先取消在途发送，避免清空后旧条目又被发出。"""
+    先取消在途发送，避免清空后旧条目又被发出。
+
+    媒体缓存目录与**定时汇总池**共用，所以这里只删除**队列条目自己引用**的文件，
+    不能整目录清空——否则清一次发送队列会把汇总池里攒着的媒体一起删掉，
+    池子到点时全部变成「源文件不可达」占位。"""
     n = self._queue_total_size()
+    queued_files: set[str] = set()
+    for q in self._rule_queues.values():
+        for item in list(getattr(q, "_queue", []) or []):
+            if not isinstance(item, dict):
+                continue
+            _media_files_of_chain(item.get("sanitized_chain") or [], queued_files)
+            _media_files_of_chain(item.get("card_rebuilt_chain") or [], queued_files)
+            result = item.get("result")
+            _media_files_of_chain(getattr(result, "chain", None) or [], queued_files)
     # 先取消在途发送，避免清空后又把旧条目发出去
     for tasks in list(self._queue_tasks.values()):
         for task in list(tasks):
@@ -417,16 +498,19 @@ def _clear_queue_now(self) -> tuple[int, int | None]:
                 break
     self._rule_queues.clear()
     # 队列已空，按规则归集的积压计数与下次发送记录一并清零
+    # （epoch 自增：被 cancel 的批次 finally 之后才跑，靠它判断自己属于上一代、不要回写）
+    self._queue_epoch = int(getattr(self, "_queue_epoch", 0) or 0) + 1
     self._queue_rule_counts = {}
     self._rule_next_send.clear()
     # 唤醒 worker 及时重算（它可能正睡在某规则的等待时刻上）
     self._queue_wake.set()
-    # 同步清空磁盘持久化队列
+    # 同步清空磁盘持久化队列（用户显式清空，连损坏文件也一并覆盖掉）
     try:
+        self._queue_persist_blocked = False
         self._save_persisted_queue([])
-    except Exception:
-        pass
-    cache_deleted = self._clear_media_cache()
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 清空持久化队列失败：{e}")
+    cache_deleted = _remove_media_files(queued_files)
     return n, cache_deleted
 
 
@@ -542,22 +626,51 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
 
 
 def _load_persisted_queue(self) -> list:
-    """读取磁盘上未发送完的队列条目（queue.json）。"""
+    """读取磁盘上未发送完的队列条目（queue.json）。
+
+    文件损坏（写到一半被杀 / 磁盘抖动）时**不能**当作空队列：后续任何一次入队
+    都会把「空 + 本条」写回磁盘，历史积压 100% 丢失。这里把坏文件改名留证，
+    并置上 `_queue_persist_blocked` 让本次运行不再自动写盘（内存队列照常工作）。"""
+    queue_file = getattr(self, "queue_file", None)
+    if queue_file is None:
+        return []
     try:
-        if self.queue_file.exists():
-            data = load_json(self.queue_file)
-            if isinstance(data, list):
-                return data
-            if isinstance(data, dict) and isinstance(data.get("items"), list):
-                return data["items"]
+        if not queue_file.exists():
+            return []
+        data = load_json(queue_file)
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            return data["items"]
+        raise ValueError(f"无法识别的队列文件结构：{type(data).__name__}")
+    except (FileNotFoundError, AttributeError):
         return []
     except Exception as e:
-        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取持久化队列失败：{e}")
+        backup = None
+        try:
+            backup = queue_file.with_suffix(f".bad.{int(time.time())}")
+            queue_file.replace(backup)
+        except OSError:
+            backup = None
+        self._queue_persist_blocked = True
+        logger.error(
+            f"❌ [astrbot_plugin_msg_forward_cc] 读取持久化队列失败（{e}），"
+            f"已把损坏文件另存为 {backup.name if backup else '（备份失败）'}；"
+            f"本次运行不再自动写回 queue.json，避免覆盖旧积压"
+        )
         return []
 
 
 def _save_persisted_queue(self, items: list):
-    """把未发送完的队列条目写回磁盘（queue.json）。"""
+    """把未发送完的队列条目写回磁盘（queue.json）。
+
+    读到损坏文件时 `_queue_persist_blocked` 会阻止自动写盘（见 `_load_persisted_queue`），
+    只有用户显式 `queue clear` 才允许覆盖。"""
+    if getattr(self, "_queue_persist_blocked", False) and items:
+        return
+    if getattr(self, "queue_file", None) is None:
+        # 测试夹具 / 未走 __init__ 的实例没有数据目录，持久化直接跳过
+        return
     try:
         save_json(self.queue_file, {"items": items})
     except Exception as e:
@@ -592,6 +705,12 @@ def _restore_persisted_queue(self):
     dropped = 0
     kept = []
     card_preview_mode = self._card_preview_mode()
+    # per_message 的调度完全依赖条目自带的 due_at：重启后单调时钟归零，
+    # 一律置 0 会让积压批次之间的间隔全部失效、一口气连发（正是该模式要规避的风控）
+    per_message = self._queue_pacing_mode() == "per_message"
+    now = time.monotonic()
+    seen_in_bucket: dict[str, int] = {}
+    seen_batches: dict[str, int] = {}
     for it in items:
         try:
             chain = _deserialize_chain(
@@ -606,13 +725,25 @@ def _restore_persisted_queue(self):
             result_chain = ([Plain(text=header_text)] + chain) if header_text else chain
             result = MessageEventResult(chain=result_chain)
             rk = it.get("rule_key", "") or ""
+            interval = max(int(it.get("interval", 0) or 0), 0)
+            due_at = 0.0
+            if per_message:
+                batch = str(it.get("batch") or "") if self._queue_batch_targets() else ""
+                if batch and batch in seen_batches:
+                    # 同一条源消息的多个目标沿用第一批的时刻，重启后仍然一起发
+                    due_at = seen_batches[batch]
+                else:
+                    k = seen_in_bucket.get(rk, 0)
+                    due_at = now + k * interval
+                    seen_in_bucket[rk] = k + 1
+                    if batch:
+                        seen_batches[batch] = due_at
             self._rule_queue(rk).put_nowait({
                 "uid": it.get("uid", ""),
                 "target": it.get("target", ""),
                 "result": result,
-                "interval": int(it.get("interval", 0) or 0),
-                # 重启后单调时钟已重置，先按「立即可发」恢复（due_at=0）
-                "due_at": 0.0,
+                "interval": interval,
+                "due_at": due_at,
                 "sanitized_chain": chain,
                 "header_text": header_text,
                 "has_media": bool(it.get("has_media", False)),
@@ -634,6 +765,19 @@ def _restore_persisted_queue(self):
         except Exception as e:
             dropped += 1
             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 恢复队列条目失败：{e}")
+    if per_message:
+        # 让恢复后的桶知道「上一批计划时刻」，避免紧接着的新消息被当成空闲直接插队
+        for bucket_key, q in self._rule_queues.items():
+            items_in_q = list(getattr(q, "_queue", []) or [])
+            dues = [
+                float(item.get("due_at") or 0.0)
+                for item in items_in_q
+                if isinstance(item, dict)
+            ]
+            if dues:
+                q.last_due = max(dues)
+                last = items_in_q[-1]
+                q.last_batch = str(last.get("batch") or "") if isinstance(last, dict) else ""
     if dropped:
         self._save_persisted_queue(kept)
         logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 已清理 {dropped} 条无法恢复的队列条目（内容为空或已损坏）")
@@ -687,7 +831,10 @@ async def _queue_worker(self):
                 for item in items:
                     self._dec_queue_count(item.get("rule_key", ""))
                 task = asyncio.create_task(
-                    self._send_queue_batch(bucket_key, items, now)
+                    self._send_queue_batch(
+                        bucket_key, items, now,
+                        epoch=int(getattr(self, "_queue_epoch", 0) or 0),
+                    )
                 )
                 self._queue_tasks.setdefault(bucket_key, set()).add(task)
                 task.add_done_callback(
@@ -731,7 +878,8 @@ def _forget_queue_task(self, bucket_key: str, task: asyncio.Task) -> None:
         self._queue_tasks.pop(bucket_key, None)
 
 
-async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_started: float) -> None:
+async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_started: float,
+                            epoch: int | None = None) -> None:
     """发送某个规则桶里的一批消息（同一条源消息的全部目标），结束后更新下一次可发送时刻。
 
     批内各目标**连续发出**、彼此不再各等一个间隔（这就是「多目标同批发送」），顺序与
@@ -747,6 +895,11 @@ async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_start
             except Exception as e:
                 logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列发送异常: {e}")
     finally:
+        # 被 `queue clear` 取消的批次不能回写：清空已经把时刻表清零，这里再写回
+        # 一条未来时刻会让新消息白等一个间隔
+        if epoch is not None and epoch != int(getattr(self, "_queue_epoch", 0) or 0):
+            self._queue_wake.set()
+            return
         if self._queue_pacing_mode() != "per_message":
             self._rule_next_send[bucket_key] = self._queue_next_send_at(
                 bucket_key, send_started, items[0].get("interval", 0) if items else 0
@@ -756,7 +909,7 @@ async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_start
 
 async def _card_rebuilt_chain_for_queue(
     self, event, sanitized_chain, target: str, at_lookup: bool,
-    at_passthrough: set, header_text: str,
+    at_passthrough: set,
 ) -> list | None:
     """为队列条目备一份「卡片已还原」的链（卡片不可还原或没有卡片时返回 None）。
 
@@ -792,13 +945,15 @@ async def _card_rebuilt_chain_for_queue(
     else:
         chain = _textify_at_chain(chain)
     chain = self._degrade_forward_for_target(chain, target)
-    return [Plain(text=header_text)] + chain if header_text else chain
+    # 只返回链本体：来源头由 `_send_queued_item` 统一前置一次，这里再拼就重复了
+    return chain
 
 
 async def _send_queued_native(self, item: dict) -> bool:
-    """队列条目优先尝试协议端原生转发；成功（含来源头）返回 True。
+    """队列条目优先尝试协议端原生转发；成功返回 True。
 
-    与即时路径一样：来源头必须先发出去，否则退回重建链，避免来源信息丢失。
+    只发记录本体：来源头已在 `result` 链里（`_send_queued_item` 统一前置），
+    成功时由调用方再发这条链——**不能**在这里单独发头，否则会重复。
     队列延迟期间记录可能已被撤回、message_id 可能已失效，故失败只记 debug。"""
     info = item.get("native_forward") or {}
     if not info:
@@ -819,27 +974,15 @@ async def _send_queued_native(self, item: dict) -> bool:
             f"[astrbot_plugin_msg_forward_cc] 队列原生转发跳过：取不到协议端 {platform_id}"
         )
         return False
-    header_text = item.get("header_text", "") or ""
-    if header_text:
-        try:
-            await self.context.send_message(
-                target, MessageEventResult(chain=[Plain(text=header_text)])
-            )
-        except Exception as e:
-            logger.warning(
-                f"⚠️ [astrbot_plugin_msg_forward_cc] 队列来源头发送失败，"
-                f"改由重建链路一并发送：{e}"
-            )
-            return False
+    # 来源头不在这里发：条目里的 result 链已经前置过头（`_send_queued_item` 负责），
+    # 原生转发只搬记录本体，两者拼在一起才是「头 + 记录」
     if await self._forward_by_message_id(bot, message_id, target):
         return True
     if self._native_card_blocked:
         # 记录里含卡片：重建时必须连带把卡片还原成真正的嵌套记录，否则发出去
-        # 仍是 `[XML消息]`。入队时若已备好「卡片已还原」的链就换用它。
-        card_chain = item.get("card_rebuilt_chain")
-        if card_chain:
-            item["result"] = MessageEventResult(chain=card_chain)
-            item["sanitized_chain"] = card_chain
+        # 仍是 `[XML消息]`。入队时若已备好「卡片已还原」的链就换用它——由
+        # `_send_queued_item` 统一换（它已绑定局部 result，这里改 item 不会生效）
+        item["_native_card_blocked"] = bool(item.get("card_rebuilt_chain"))
     return False
 
 
@@ -856,12 +999,33 @@ async def _send_queued_item(self, item: dict):
     target = item["target"]
     result = item["result"]
     uid = item.get("uid", "")
+    header_text = item.get("header_text", "") or ""
     # 原生转发快路径（配置 forward_native_relay）：入队时若记下了协议端实例与源
     # 消息 ID，就先让协议端搬这条记录。记录可能已被撤回或 message_id 已失效，
     # 失败按预期处理——直接落到下面的重建链，不额外告警。
     if await self._send_queued_native(item):
+        # 原生只搬记录本体，来源头由这里补发；头失败不影响记录（记录内容更重要）
+        if header_text:
+            try:
+                await self.context.send_message(
+                    target, MessageEventResult(chain=[Plain(text=header_text)])
+                )
+            except ValueError as e:
+                logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，来源头发送失败: {e}")
+            except Exception as e:
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 队列来源头发送失败（记录已发出）：{e}"
+                )
         self._remove_persisted_item(uid)
         return
+    # 原生失败且因「记录含可还原卡片」回退时换用入队时备好的卡片链
+    # （必须在读取 result 之前取，否则首发送仍用旧链）
+    if item.get("_native_card_blocked") and item.get("card_rebuilt_chain"):
+        item["result"] = MessageEventResult(chain=item["card_rebuilt_chain"])
+        item["sanitized_chain"] = item["card_rebuilt_chain"]
+        result = item["result"]
+    # 来源头已并进 result 链（入队时与 `_restore_persisted_queue` 的做法一致）。
+    # 发送失败后的兜底链由 sanitized_chain 重建，同样需要单独补一次头。
     try:
         # 发送前：为 Video/File 注册文件服务 URL（Image/Record 由 aiocqhttp 转 base64）
         outgoing = await _prepare_chain_for_media_urls(result.chain)

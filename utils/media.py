@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import ssl
@@ -94,11 +95,16 @@ async def _download_url_to_local(comp, url: str, use_proxy: bool = False, proxy_
 
     suffix = _guess_media_ext(comp, url, content_type)
     tmp_dir = _get_media_cache_dir()
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    fd, path = tempfile.mkstemp(suffix=suffix, dir=str(tmp_dir))
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    return path
+
+    def _write() -> str:
+        # 大文件（视频 / 群文件）写盘放线程里，避免整个事件循环被 IO 卡住
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        fd, path = tempfile.mkstemp(suffix=suffix, dir=str(tmp_dir))
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return path
+
+    return await asyncio.to_thread(_write)
 
 
 def _rebuild_from_local_path(comp, local_path: str, keep_local: bool = False):
@@ -286,9 +292,14 @@ async def _prepare_chain_for_queue(chain, use_proxy: bool = False, proxy_url: st
                 local_path = await comp.convert_to_file_path()
             if local_path and os.path.isfile(local_path):
                 suffix = Path(local_path).suffix or ""
-                fd, dest = tempfile.mkstemp(suffix=suffix, dir=str(tmp_dir))
-                os.close(fd)
-                shutil.copy2(local_path, dest)
+
+                def _copy() -> str:
+                    fd, dest = tempfile.mkstemp(suffix=suffix, dir=str(tmp_dir))
+                    os.close(fd)
+                    shutil.copy2(local_path, dest)
+                    return dest
+
+                dest = await asyncio.to_thread(_copy)
                 # keep_local=True：保留本地路径，发送前由 _prepare_chain_for_media_urls
                 # 注册 AstrBot 文件服务 token 生成跨容器可下载的 URL
                 return _rebuild_from_local_path(comp, dest, keep_local=True)

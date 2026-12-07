@@ -24,16 +24,19 @@
 
 import asyncio
 import copy
+import hashlib
 import secrets
 import time
 
 from astrbot.api import logger
-from astrbot.core.message.components import Forward, Node, Nodes, Plain
+from astrbot.core.message.components import File, Forward, Node, Nodes, Plain
 from astrbot.core.message.message_event_result import MessageEventResult
 
 from ..domain.constants import (
     _DIGEST_MAX_NODES,
     _DIGEST_MAX_POOL_ITEMS,
+    _DIGEST_RETRY_DELAY,
+    _DIGEST_RETRY_MAX,
     _DIGEST_SAVE_MIN_INTERVAL,
     _FORWARD_NUMERIC_UIN_RE,
     _NODES_TARGET_PLATFORMS,
@@ -165,18 +168,21 @@ def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: s
     lines = [head]
     if sources_text:
         lines.append("来源：" + sources_text)
-    if rule_label:
+    if rule_label and not str(rule_label).startswith("#"):
+        # 规则编号是管理员视角的内部标识，目标群成员看不懂，不往记录里写
         lines.append(f"规则：{rule_label}")
     return "\n".join(lines)
 
 
 def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
-                    rule_key: str = "", rule_label: str = "", source_umo: str = "",
+                    rule_key: str = "", rule_label: str = "", rule_name: str = "",
+                    source_umo: str = "",
                     sender_name: str = "", sender_id: str = "",
                     interval_minutes: int = 60, daily_at: str = "",
                     has_media: bool = False,
                     show_source: bool = True,
-                    use_proxy: bool = False, proxy_url: str | None = None) -> bool:
+                    use_proxy: bool = False, proxy_url: str | None = None,
+                    msg_id: str = "") -> bool:
     """把一条消息放进定时汇总池（不发送），到点由 worker 合并发出。
 
     入池前检查两级上限：全局 `queue_max_size`（与发送队列共用同一个总上限，
@@ -198,6 +204,7 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
         pool = {
             "rule_key": rule_key,
             "rule_label": rule_label,
+            "rule_name": rule_name,
             "target": target,
             "items": [],
             # 单调时钟重启即失效，这里统一用 wall clock（epoch 秒），重启后仍能算到点
@@ -225,6 +232,9 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
     items.append({
         "uid": secrets.token_hex(8),
         "ts": now,
+        # 同一条源消息发往多个目标时共享同一个 id（由事件层生成），
+        # 规则目标变更校对时据此识别副本、避免同一内容重复进池
+        "msg_id": msg_id,
         "source_umo": source_umo,
         "sender_name": sender_name,
         "sender_id": sender_id,
@@ -451,7 +461,11 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
             1,
         )
         daily_at = str(self._digest_daily_at_for(new_rule) or pool.get("daily_at") or "")
-        for new_target in new_targets:
+        # 每个新目标都要收到这批消息（目标还在=继续收、已删=改由新目标接收），
+        # 但同一目标池内按「消息身份」去重：入池按目标循环，同一条源消息在每个目标池
+        # 里是不同 uid 的副本，只按 uid 判重会让内容在新池子里出现两份、到点重复发送。
+        dest_targets = list(new_targets)
+        for new_target in dest_targets:
             dest_key = _digest_pool_key(new_key, new_target)
             dest = pools.get(dest_key)
             if not isinstance(dest, dict):
@@ -468,12 +482,17 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
             elif not dest.get("rule_label"):
                 dest["rule_label"] = new_label
             dest_items = dest.setdefault("items", [])
-            seen = {it.get("uid") for it in dest_items if isinstance(it, dict)}
+            # 跨池去重：按「消息身份」识别（新数据用入池时记下的 msg_id，旧数据退化
+            # 为来源 + 发送者 + 时刻 + 内容指纹）。副本 uid 各不相同，只按 uid 判重
+            # 会把同一条消息当成两条，到点重复发送。
+            seen = {_digest_item_sig(it) for it in dest_items if isinstance(it, dict)}
             for it in items:
                 uid = it.get("uid")
-                if uid in seen:
+                sig = _digest_item_sig(it)
+                if uid in seen or sig in seen:
                     continue
                 seen.add(uid)
+                seen.add(sig)
                 clone = dict(it)
                 # 同一批消息可能并进多个目标的池子，链必须各存一份：
                 # 发送前 `_prepare_chain_for_media_urls` 会就地改组件，共享会互相污染
@@ -490,17 +509,79 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
         logger.info(
             f"✅ [astrbot_plugin_msg_forward_cc] 规则目标已调整：把旧汇总池"
             f"（{old_key or '?'} → {target or '?'}）的 {len(items)} 条待汇总消息并入"
-            f" {new_label} 的 {len(new_targets)} 个目标池{tail}"
+            f" {new_label} 的 {len(dest_targets)} 个目标池{tail}"
         )
     if changed:
         _digest_save(self, force=True)
     return merged_total, dropped_total
 
 
+def _digest_chain_sig(chain) -> str:
+    """消息链的内容指纹（用于识别「同一条源消息」的多个目标副本）。"""
+    parts: list[str] = []
+
+    def _walk(items) -> None:
+        for comp in items or ():
+            name = type(comp).__name__
+            detail = ""
+            if isinstance(comp, Plain):
+                detail = comp.text or ""
+            elif isinstance(comp, File):
+                # File.file 是 property（异步上下文读取会触发同步下载），只读字段
+                detail = f"{comp.file_ or ''}|{comp.url or ''}"
+            elif isinstance(comp, Node):
+                detail = f"{comp.uin or ''}|{comp.name or ''}"
+                _walk(comp.content or [])
+            elif isinstance(comp, Nodes):
+                for node in comp.nodes:
+                    _walk([node])
+            else:
+                detail = str(
+                    getattr(comp, "url", "")
+                    or getattr(comp, "file_", "")
+                    or getattr(comp, "id", "")
+                    or ""
+                )
+            parts.append(f"{name}:{detail}")
+
+    _walk(chain)
+    raw = "\x1f".join(parts)
+    return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
+
+
+def _digest_item_sig(item: dict) -> str:
+    """汇总池条目的跨池识别签名。
+
+    入池按目标循环，同一条源消息在每个目标池里是分别入池的（uid 各不相同），
+    规则目标变更校对时只按 uid 判重看不出「这是同一条消息」。
+    优先用入池时记下的 `msg_id`（同一条事件的所有目标共享），旧数据没有时
+    退化为「来源 + 发送者 + 入池时刻 + 内容指纹」——只看时刻会因为同一毫秒内的
+    两条消息被误判成一条，加上内容指纹才能区分。"""
+    msg_id = str(item.get("msg_id") or "")
+    if msg_id:
+        return f"m:{msg_id}"
+    return "l:" + "|".join((
+        str(item.get("source_umo") or ""),
+        str(item.get("sender_id") or ""),
+        f"{float(item.get('ts') or 0.0):.3f}",
+        _digest_chain_sig(item.get("chain") or []),
+    ))
+
+
 def _digest_clear(self) -> int:
-    """清空全部汇总池（丢弃攒下的消息），返回丢弃条数。"""
+    """清空全部汇总池（丢弃攒下的消息），返回丢弃条数。
+
+    正在发送的池（`_digest_inflight`）也一并登记到 `_digest_cleared`：flush 开头
+    就取了 items 快照，清空只 `pools.clear()` 拦不住它，会继续把整批发完，用户
+    看到「已丢弃 N 条」却仍然收到消息。"""
     pools = _digest_pools(self)
     n = _digest_total_count(self)
+    inflight = getattr(self, "_digest_inflight", None)
+    cleared = getattr(self, "_digest_cleared", None)
+    if not isinstance(cleared, set):
+        cleared = self._digest_cleared = set()
+    if isinstance(inflight, set):
+        cleared.update(inflight)
     pools.clear()
     _digest_save(self, force=True)
     _digest_wake_event(self).set()
@@ -609,7 +690,10 @@ async def _digest_worker(self) -> None:
                     continue
                 inflight.add(key)
                 task = asyncio.create_task(_digest_flush_guarded(self, key))
-                task.add_done_callback(lambda t, k=key: inflight.discard(k))
+                # 完成后必须唤醒：flush 常把 due_at 推到下一个周期（或失败留了重试），
+                # 而本轮 scan 已经跳过 in-flight 池、睡眠 deadline 里也不含它，
+                # 不唤醒的话下一轮要么等新消息、要么一直睡到旧 deadline
+                task.add_done_callback(lambda t, k=key: _digest_on_flush_done(self, k))
                 dispatched = True
             if dispatched:
                 await asyncio.sleep(0)
@@ -628,6 +712,14 @@ async def _digest_worker(self) -> None:
         except Exception as e:
             logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总 worker 异常，已恢复继续运行: {e!r}")
             await asyncio.sleep(1)
+
+
+def _digest_on_flush_done(self, key: str) -> None:
+    """某个池子的后台 flush 结束：移出在途集合并立刻唤醒 worker 重算到期时刻。"""
+    inflight = getattr(self, "_digest_inflight", None)
+    if isinstance(inflight, set):
+        inflight.discard(key)
+    _digest_wake_event(self).set()
 
 
 async def _digest_flush_guarded(self, key: str) -> bool:
@@ -651,7 +743,20 @@ async def _digest_flush(self, key: str) -> bool:
     pool = pools.get(key)
     if not isinstance(pool, dict):
         return True
-    items = [it for it in (pool.get("items") or ()) if isinstance(it, dict) and it.get("chain")]
+    cleared = getattr(self, "_digest_cleared", None)
+    if isinstance(cleared, set) and key in cleared:
+        # 本轮期间用户执行了 /mf digest clear：这批已被丢弃，一条都不再发
+        cleared.discard(key)
+        return True
+    raw_items = [it for it in (pool.get("items") or ()) if isinstance(it, dict)]
+    items = [it for it in raw_items if it.get("chain")]
+    stale = len(raw_items) - len(items)
+    if stale:
+        # 内容为空的条目发不出去也删不掉，会永久占着池子（且永远不计入 sent）
+        logger.warning(
+            f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总池有 {stale} 条内容为空，已丢弃"
+        )
+        pool["items"] = items
     if not items:
         pools.pop(key, None)
         _digest_save(self, force=True)
@@ -682,7 +787,8 @@ async def _digest_flush(self, key: str) -> bool:
     if merge_items and merge_supported and len(merge_items) >= min_count:
         merged = await _digest_send_merged(
             self, pool, merge_items, minutes,
-            rule_label=pool.get("rule_label", ""), daily_at=daily_at,
+            rule_label=pool.get("rule_name") or pool.get("rule_label", ""),
+            daily_at=daily_at,
         )
         sent |= merged
         rest = [it for it in merge_items if it.get("uid") not in merged]
@@ -704,8 +810,13 @@ async def _digest_flush(self, key: str) -> bool:
     remaining = [it for it in (pool.get("items") or ())
                  if isinstance(it, dict) and it.get("uid") not in sent]
     pool["items"] = remaining
-    next_due = self._digest_next_daily_ts(daily_at) if daily_at else 0.0
-    pool["due_at"] = next_due or time.time() + minutes * 60
+    if remaining:
+        # 有消息没发出去：短间隔重试（最多 _DIGEST_RETRY_MAX 轮，之后回到正常周期），
+        # 否则每日定点池一次失败就要等一整天
+        retry = int(pool.get("retry_count") or 0) + 1
+        pool["retry_count"] = retry
+        if retry <= _DIGEST_RETRY_MAX:
+            pool["due_at"] = time.time() + _DIGEST_RETRY_DELAY
     if not remaining:
         pools.pop(key, None)
     if not ok:
@@ -713,6 +824,16 @@ async def _digest_flush(self, key: str) -> bool:
             f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总有 {len(items) - len(sent)} 条消息发送失败，"
             f"已保留到下一轮重试 → {target}"
         )
+    if remaining:
+        # 短重试期间 due_at 已按重试间隔排好，不用（也不能）覆盖成周期时刻
+        if int(pool.get("retry_count") or 0) <= _DIGEST_RETRY_MAX:
+            _digest_save(self, force=True)
+            return ok
+    pool["retry_count"] = 0
+    # 新一轮周期：汇总头重新计一次
+    pool.pop("summary_sent", None)
+    next_due = self._digest_next_daily_ts(daily_at) if daily_at else 0.0
+    pool["due_at"] = next_due or time.time() + minutes * 60
     _digest_save(self, force=True)
     return ok
 
@@ -739,6 +860,9 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
     target = str(pool.get("target") or "")
     sent: set[str] = set()
     summary_mode = self._digest_summary_mode()
+    # 同一轮重试（失败后 5 分钟再试）不再重发「单独一条」的汇总头：
+    # 记录本身重试时用户已经看到过头，重复发只会刷屏
+    summary_already_sent = bool(pool.get("summary_sent"))
     # 模板显式关掉（off / -）时等同「不显示汇总提示」，既不占节点位也不单独发
     header_enabled = summary_mode != "off" and not self._digest_header_disabled()
     # 统一身份：昵称 / QQ 号任一非空即覆盖，空的那项沿用原发送者（QQ 号决定头像）
@@ -782,10 +906,14 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
                 uin=override_uin or "0",
             )] + nodes
         elif summary and summary_mode == "separate":
-            if not await _digest_send_chain(
+            if summary_already_sent:
+                summary = ""
+            elif await _digest_send_chain(
                 self, target, [Plain(text=summary)],
                 note=f"定时汇总（{len(chunk)} 条合并记录的汇总头）",
             ):
+                pool["summary_sent"] = True
+            else:
                 logger.warning(
                     f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总头发送失败，"
                     f"继续发送合并记录 → {target}"

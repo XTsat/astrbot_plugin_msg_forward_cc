@@ -43,10 +43,20 @@ def _content_types_for(rule: dict, config) -> set:
 
     规则级 content_types 非空时用它；为空/缺失时继承全局 default_content_types。
     两者都为空时退回「全部类型但排除指令」（与旧版行为一致，指令仍默认不转发）。
-    返回 set（去重、忽略非法键）。"""
+    返回 set（去重、忽略非法键）。
+
+    **全局默认值必须按分组结构取**：WebUI 与 `_conf_set` 写入的是
+    `basic.default_content_types`，直接 `config.get("default_content_types")`
+    读顶层扁平键永远读不到（只有旧版扁平配置才有），全局设置会静默失效。
+    这里兼容三种形态：分组 dict、旧版扁平键、以及调用方传入的整份配置。"""
     allowed = rule.get("content_types")
     if not allowed:
-        allowed = config.get("default_content_types")
+        basic = config.get("basic") if hasattr(config, "get") else None
+        if isinstance(basic, dict) and basic.get("default_content_types"):
+            # AstrBotConfig 本身就是 dict 子类，分组值在 basic 下
+            allowed = basic.get("default_content_types")
+        else:
+            allowed = config.get("default_content_types")
     if not allowed:
         return set(_DEFAULT_ALLOWED_TYPES)
     if isinstance(allowed, str):

@@ -1115,8 +1115,13 @@ def _is_single_forward_chain(chain) -> bool:
 
     `forward_group_single_msg` / `forward_friend_single_msg` 转发的是**整条消息**，
     无法只取其中一段；消息里混排了文字 / 图片时原样搬过去会连那些内容一起转，
-    因此只有「链里恰好一个 Forward」时才允许走原生转发。"""
-    return bool(chain) and len(chain) == 1 and isinstance(chain[0], Forward)
+    因此只有「链里恰好一个 Forward」时才允许走原生转发。部分协议端会在记录前后
+    补一个空/纯空白的 Plain，那不影响「整条消息就是一条记录」，判据里先剔掉。"""
+    meaningful = [
+        comp for comp in chain or ()
+        if not (isinstance(comp, Plain) and not (getattr(comp, "text", "") or "").strip())
+    ]
+    return len(meaningful) == 1 and isinstance(meaningful[0], Forward)
 
 
 def _segment_is_forward_card(seg) -> bool:
@@ -1214,7 +1219,15 @@ async def _map_chain_components(chain, mapper) -> list:
                 nodes.append(Node(content=content, uin=node.uin, name=node.name, time=node.time))
             # 保留子类（_ForwardNodes 的自定义序列化与卡片预览配置不能被降级成内置 Nodes）
             if isinstance(comp, _ForwardNodes):
-                mapped.append(_ForwardNodes(nodes, card_preview_mode=comp.card_preview_mode))
+                # `forward_source` / `forward_prompt` 必须一起复制：定时汇总的
+                # 「记录顶部标题 / 外部文案」只存在这两个属性上，漏掉的话配置了
+                # callback_api_base 或发送重试（都会经过本函数）时会被静默清空
+                mapped.append(_ForwardNodes(
+                    nodes,
+                    card_preview_mode=comp.card_preview_mode,
+                    forward_source=comp.forward_source,
+                    forward_prompt=comp.forward_prompt,
+                ))
             else:
                 mapped.append(Nodes(nodes))
         else:

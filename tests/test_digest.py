@@ -451,7 +451,7 @@ class TestFlush:
         assert datetime.fromtimestamp(pool["due_at"]).strftime("%H:%M") == "23:59"
         assert pool["due_at"] > time.time(), "发完一轮后顺延到下一次该时刻"
 
-    async def test_daily_flush_reschedules_when_send_fails(self):
+    async def test_daily_flush_retries_soon_when_send_fails(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 1}})
         p.context = FakeCtx(fail_first=10)
         p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
@@ -462,8 +462,24 @@ class TestFlush:
 
         pool = _pool(p)
         assert pool["items"], "失败的消息留在池里等下轮"
-        assert datetime.fromtimestamp(pool["due_at"]).strftime("%H:%M") == "23:59"
-        assert pool["due_at"] > time.time(), "每日定点池失败后同样顺延到下一次该时刻"
+        # 失败先短间隔重试，而不是直接等到明天同一时刻（每日定点池否则一整天不补发）
+        assert pool["due_at"] > time.time()
+        assert pool["due_at"] <= time.time() + 3600, "应当在短间隔内重试，不是顺延到次日"
+        assert pool["retry_count"] == 1
+
+    async def test_retry_falls_back_to_period_after_max(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 1}})
+        p.context = FakeCtx(fail_first=1000)
+        p._digest_enqueue(TARGET, [Plain(text="a")], "", rule_key="rk",
+                          interval_minutes=30)
+        key = next(iter(p._digest_pool_store))
+        # 连续失败到超过上限后回到正常周期
+        for _ in range(4):
+            p._digest_pool_store[key]["due_at"] = time.time() - 1
+            await p._digest_flush(key)
+        pool = _pool(p)
+        assert pool["retry_count"] == 0
+        assert pool["due_at"] >= time.time() + 25 * 60, "重试耗尽后按正常周期排下一轮"
 
     async def test_daily_pool_survives_restore(self, tmp_path):
         p = make_plugin({})
@@ -837,8 +853,8 @@ class TestRuleTargetChange:
             f"{new_key}=>qq-main:GroupMessage:333",
         }, "旧池子应并成新规则两个目标的池子"
         assert restored._digest_total_count() == 4, "两条消息分别进两个目标池，一条都不能丢"
-        for pool in restored._digest_pool_store.values():
-            assert len(pool["items"]) == 2
+        for key, pool in restored._digest_pool_store.items():
+            assert len(pool["items"]) == 2, f"{key} 只应收到自己目标的那两条"
             assert pool["rule_label"] == "#1"
 
     async def test_removed_target_gets_nothing(self, tmp_path):
@@ -862,6 +878,41 @@ class TestRuleTargetChange:
             for it in pool["items"]:
                 texts.extend(c.text for c in it["chain"] if isinstance(c, Plain))
         assert sorted(texts) == ["a", "b"], "内容不丢，但只进现存的目标池"
+
+    async def test_same_message_not_duplicated_across_pools(self, tmp_path):
+        """同一条源消息在多目标规则下进了多个池（uid 各不相同），改目标后不能重复。"""
+        old_key = ("qq-main:GroupMessage:111=>qq-main:GroupMessage:222"
+                   "|qq-main:GroupMessage:333")
+        p = make_plugin({})
+        p.digest_file = tmp_path / "digest.json"
+        now = time.time()
+        # 模拟「同一条消息按目标循环入池」：同一 ts / 发送者，两个目标各一条
+        p._digest_pool_store = {
+            f"{old_key}=>{TARGET}": {
+                "rule_key": old_key, "rule_label": "#1", "target": TARGET,
+                "items": [{"uid": "u1", "ts": now, "msg_id": "same-msg",
+                           "source_umo": SOURCE, "sender_id": "10000",
+                           "chain": [Plain(text="同一条")]}],
+                "due_at": 0.0, "interval_minutes": 60, "daily_at": "",
+            },
+            f"{old_key}=>qq-main:GroupMessage:333": {
+                "rule_key": old_key, "rule_label": "#1", "target": "qq-main:GroupMessage:333",
+                "items": [{"uid": "u2", "ts": now, "msg_id": "same-msg",
+                           "source_umo": SOURCE, "sender_id": "10000",
+                           "chain": [Plain(text="同一条")]}],
+                "due_at": 0.0, "interval_minutes": 60, "daily_at": "",
+            },
+        }
+        # 规则目标改成只剩 333：222 的内容并入 333，但不能与 333 自己的副本重复
+        restored = make_plugin({
+            "rules": [make_rule(target_umo="qq-main:GroupMessage:333")],
+        })
+        restored._digest_pool_store = p._digest_pool_store
+        restored._digest_save = lambda **k: None
+        restored._digest_reconcile_pools()
+        pools = restored._digest_pool_store
+        assert len(pools) == 1
+        assert restored._digest_total_count() == 1, "同一条消息不能在目标池里出现两份"
 
     def test_orphan_pool_dropped_when_rule_deleted(self):
         p = make_plugin({"rules": []})

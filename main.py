@@ -781,7 +781,12 @@ class MsgForward(star.Star):
         rule: dict | None = None
         rid = ""
         if to_global:
-            holder: dict = self.config
+            # 全局名单存在 filter 分组下（schema 里没有顶层扁平键，直接写顶层会被
+            # AstrBot 下次加载裁掉），故用 _conf_get / _conf_set 这一对分组感知的入口
+            holder: dict = {
+                "sender_filter_list": self._conf_get("sender_filter_list"),
+                "sender_filter_mode": self._conf_get("sender_filter_mode", "off"),
+            }
             target_label = "全局"
         else:
             rid = parts[0]
@@ -821,13 +826,18 @@ class MsgForward(star.Star):
                     if len(entries) == len(current):
                         yield event.plain_result(f"❌ {target_label}的名单里没有：{' '.join(rest[1:])}")
                         return
-            if entries:
-                holder["sender_filter_list"] = "\n".join(entries)
-            else:
-                # 清空后删除字段：规则级回到继承全局名单，全局回到「不按用户过滤」
-                holder.pop("sender_filter_list", None)
             if rule is not None:
+                if entries:
+                    holder["sender_filter_list"] = "\n".join(entries)
+                else:
+                    # 清空后删除字段：规则级回到继承全局名单
+                    holder.pop("sender_filter_list", None)
                 self.config["rules"] = rules
+            elif entries:
+                self._conf_set("sender_filter_list", "\n".join(entries))
+            else:
+                # 全局清空：写空串（分组键必须存在，删键会被 schema 重建回默认值）
+                self._conf_set("sender_filter_list", "")
             self.config.save_config()
             mode_now, _ = _sender_filter_for(rule, self.config)
             tail = (
@@ -852,9 +862,11 @@ class MsgForward(star.Star):
             self.config.save_config()
             yield event.plain_result(f"✅ {target_label}用户名单模式已重置为继承全局")
             return
-        holder["sender_filter_mode"] = mode
         if rule is not None:
+            holder["sender_filter_mode"] = mode
             self.config["rules"] = rules
+        else:
+            self._conf_set("sender_filter_mode", mode)
         self.config.save_config()
         _, entries_now = _sender_filter_for(rule, self.config)
         warn = "（名单为空，暂不生效，用 add 添加用户）" if mode != "off" and not entries_now else ""
@@ -1688,6 +1700,9 @@ class MsgForward(star.Star):
     def _queue_flush_should_execute(self) -> bool:
         return _queue._queue_flush_should_execute(self)
 
+    def _flush_snapshot_pending(self) -> bool:
+        return _queue._flush_snapshot_pending(self)
+
     def _clear_queue_now(self) -> tuple[int, int | None]:
         return _queue._clear_queue_now(self)
 
@@ -1718,11 +1733,12 @@ class MsgForward(star.Star):
     def _forget_queue_task(self, bucket_key: str, task: asyncio.Task) -> None:
         return _queue._forget_queue_task(self, bucket_key, task)
 
-    async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_started: float) -> None:
-        return await _queue._send_queue_batch(self, bucket_key, items, send_started)
+    async def _send_queue_batch(self, bucket_key: str, items: list[dict], send_started: float,
+                                epoch: int | None = None) -> None:
+        return await _queue._send_queue_batch(self, bucket_key, items, send_started, epoch=epoch)
 
-    async def _card_rebuilt_chain_for_queue(self, event, sanitized_chain, target: str, at_lookup: bool, at_passthrough: set, header_text: str) -> list | None:
-        return await _queue._card_rebuilt_chain_for_queue(self, event, sanitized_chain, target, at_lookup, at_passthrough, header_text)
+    async def _card_rebuilt_chain_for_queue(self, event, sanitized_chain, target: str, at_lookup: bool, at_passthrough: set) -> list | None:
+        return await _queue._card_rebuilt_chain_for_queue(self, event, sanitized_chain, target, at_lookup, at_passthrough)
 
     async def _send_queued_native(self, item: dict) -> bool:
         return await _queue._send_queued_native(self, item)
@@ -2064,17 +2080,24 @@ class MsgForward(star.Star):
         return f"已删除规则 #{rid}（{self._rule_name(removed)}）。{tail}"
 
     async def terminate(self):
-        if self._queue_worker_task is not None:
-            self._queue_worker_task.cancel()
+        # 只 cancel 不 await 会留下 "Task was destroyed but it is pending"，
+        # 且正在进行的落盘可能没跑完；统一取消后等它们收尾
+        pending: list[asyncio.Task] = []
+        for attr in ("_queue_worker_task", "_queue_flush_guard_task",
+                     "_digest_worker_task", "_cleanup_task"):
+            task = getattr(self, attr, None)
+            if task is not None:
+                pending.append(task)
         # 各规则桶的在途发送任务由 worker 派生，worker 取消后需单独收尾
-        for tasks in list(getattr(self, "_queue_tasks", {}).values()):
-            for task in list(tasks):
-                task.cancel()
+        bucket_tasks = [
+            task
+            for tasks in list(getattr(self, "_queue_tasks", {}).values())
+            for task in list(tasks)
+        ]
+        pending.extend(bucket_tasks)
         self._queue_tasks.clear()
-        if getattr(self, "_queue_flush_guard_task", None) is not None:
-            self._queue_flush_guard_task.cancel()
-        if self._digest_worker_task is not None:
-            self._digest_worker_task.cancel()
-        if self._cleanup_task is not None:
-            self._cleanup_task.cancel()
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         logger.info("[astrbot_plugin_msg_forward_cc] MsgForward plugin terminated")

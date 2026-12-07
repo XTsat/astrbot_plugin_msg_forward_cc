@@ -37,23 +37,25 @@ async def _resolve_file_urls(self, event: AstrMessageEvent, chain):
         elif data.get("file_id"):
             # 尝试调用 OneBot API 获取下载 URL
             try:
-                from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import AiocqhttpAdapter
                 parts = umo.split(":")
                 group_id = parts[2] if len(parts) >= 3 and parts[1] == "GroupMessage" else None
                 if not group_id:
                     continue
-                for platform in self.context.platform_manager.get_insts():
-                    if isinstance(platform, AiocqhttpAdapter):
-                        ret = await platform.bot.call_action(
-                            action="get_group_file_url",
-                            file_id=data["file_id"],
-                            group_id=group_id,
-                        )
-                        if ret and "url" in ret:
-                            file_url_map[file_path] = ret["url"]
-                            logger.info("ℹ️ [astrbot_plugin_msg_forward_cc] 通过 get_group_file_url 获取到文件下载 URL")
-            except ImportError:
-                pass
+                # 只问事件所属协议端：多机器人实例时逐个试会拿到别人实例的结果
+                bot = _onebot_bot_of(event)
+                if bot is None:
+                    continue
+                ret = _unwrap_onebot_data(
+                    await bot.call_action(
+                        action="get_group_file_url",
+                        file_id=data["file_id"],
+                        group_id=group_id,
+                    )
+                )
+                url = str((ret or {}).get("url") or "") if isinstance(ret, dict) else ""
+                if url:
+                    file_url_map[file_path] = url
+                    logger.info("ℹ️ [astrbot_plugin_msg_forward_cc] 通过 get_group_file_url 获取到文件下载 URL")
             except Exception as e:
                 logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 调用 get_group_file_url 失败: {e}")
 
@@ -172,14 +174,18 @@ async def _probe_card_restorable(self, bot, raw: str) -> bool:
     for handle in (card.resid, card.file_name):
         if not handle:
             continue
-        try:
-            payload = _unwrap_onebot_data(
-                await bot.call_action("get_forward_msg", id=handle)
-            )
-        except Exception:
-            continue
-        if _forward_messages_of(payload):
-            return True
+        # 与 `_fetch_forward_nodes` 一致：先按 id 试，再回退 message_id
+        # （部分协议端只认后者，只试 id 会恒判「不可还原」而保留原生转发，
+        # 结果 QQ 端显示 `[XML消息]` 且点不开）
+        for key in ("id", "message_id"):
+            try:
+                payload = _unwrap_onebot_data(
+                    await bot.call_action("get_forward_msg", **{key: handle})
+                )
+            except Exception:
+                continue
+            if _forward_messages_of(payload):
+                return True
     return False
 
 
@@ -286,13 +292,24 @@ async def _forward_by_message_id(self, bot, message_id: str, target: str) -> boo
             f"保留原生转发以免卡片被降级 → {target}"
         )
     try:
-        await bot.call_action(action, message_id=message_id, **params)
+        resp = await bot.call_action(action, message_id=message_id, **params)
     except Exception as e:
         logger.debug(
             f"[astrbot_plugin_msg_forward_cc] 原生转发失败（{action} → {target}），"
             f"回退重建链路：{e}"
         )
         return False
+    # 部分实现失败时不抛异常，只返回 status=failed —— 不检查会打「已原生转发」
+    # 日志并 continue，消息其实没发出去，也不会落到重建链路
+    if isinstance(resp, dict):
+        status = str(resp.get("status") or "").lower()
+        retcode = resp.get("retcode")
+        if status in ("failed", "error") or (retcode not in (None, 0, "0")):
+            logger.debug(
+                f"[astrbot_plugin_msg_forward_cc] 原生转发返回失败（{action} → {target}，"
+                f"status={status or '?'} retcode={retcode}），回退重建链路"
+            )
+            return False
     logger.info(
         f"ℹ️ [astrbot_plugin_msg_forward_cc] 已通过协议端原生转发合并记录 → {target}"
     )

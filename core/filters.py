@@ -88,25 +88,46 @@ def _sender_filter_allows(
     return hit if mode == "whitelist" else not hit
 
 
+def _global_sender_config(config) -> tuple[str, object]:
+    """取全局用户黑白名单的 (模式, 名单) 原始值。
+
+    **必须按分组结构取**：WebUI 与 `_conf_set` 写入的是 `filter.sender_filter_mode`
+    / `filter.sender_filter_list`，直接 `config.get("sender_filter_mode")` 只读顶层
+    扁平键，分组配置下一律为空——表现为「界面显示已启用、实际全部放行」。
+    兼容旧版扁平配置：分组里没有值时回退读顶层。"""
+    section = config.get("filter") if hasattr(config, "get") else None
+    mode = None
+    entries = None
+    if isinstance(section, dict):
+        mode = section.get("sender_filter_mode")
+        entries = section.get("sender_filter_list")
+    if mode is None:
+        mode = config.get("sender_filter_mode", "off")
+    if entries is None:
+        entries = config.get("sender_filter_list")
+    return mode, entries
+
+
 def _sender_filter_for(rule, config) -> tuple[str, list[str]]:
     """解析某条规则生效的用户名单过滤 (模式, 条目)。
 
     规则级 sender_filter_mode 为 inherit（或缺失）时继承全局模式；规则级名单非空时
-    覆盖全局名单，留空继承全局名单。"""
+    覆盖全局名单，留空继承全局名单。全局值经 `_global_sender_config` 读取（分组感知）。"""
+    g_mode, g_entries = _global_sender_config(config)
     if isinstance(rule, dict):
         rule_mode = str(rule.get("sender_filter_mode") or "inherit").strip().lower()
         mode = (
             rule_mode
             if rule_mode in _SENDER_FILTER_MODES
-            else _sender_filter_mode(config.get("sender_filter_mode", "off"))
+            else _sender_filter_mode(g_mode)
         )
         entries = _unwrap_sender_entries(rule.get("sender_filter_list")) or _unwrap_sender_entries(
-            config.get("sender_filter_list")
+            g_entries
         )
         return mode, entries
     return (
-        _sender_filter_mode(config.get("sender_filter_mode", "off")),
-        _unwrap_sender_entries(config.get("sender_filter_list")),
+        _sender_filter_mode(g_mode),
+        _unwrap_sender_entries(g_entries),
     )
 
 
