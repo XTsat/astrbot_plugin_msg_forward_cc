@@ -1763,6 +1763,9 @@ class MsgForward(star.Star):
     def _rule_digest_preserve_forward(self, rule: dict) -> bool:
         return _config._rule_digest_preserve_forward(self, rule)
 
+    def _digest_also_send_for(self, rule: dict) -> bool:
+        return _config._digest_also_send_for(self, rule)
+
     def _digest_summary_mode(self) -> str:
         return _config._digest_summary_mode(self)
 

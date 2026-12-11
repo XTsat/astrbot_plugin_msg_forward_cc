@@ -708,6 +708,14 @@ def _digest_preserve_forward(self) -> bool:
     return self._conf_bool("digest_preserve_forward", False)
 
 
+def _digest_also_send_for(self, rule: dict) -> bool:
+    """某条规则是否开启「汇总的同时照常转发」（`digest_also_send`）。
+
+    这个开关决定池里的内容「能不能单独发」：关闭（默认）时池内内容只按周期汇总发出，
+    发送失败也不拆成单条（见 `core/digest.py` 的 `_digest_flush`）。"""
+    return bool(rule.get("digest_also_send", False))
+
+
 def _rule_digest_preserve_forward(self, rule: dict) -> bool:
     """某条规则是否保留原有聊天记录：规则显式设置优先，否则继承全局。
 

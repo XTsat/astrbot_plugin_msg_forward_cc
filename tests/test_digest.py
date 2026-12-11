@@ -331,6 +331,7 @@ class TestFlush:
         assert len(summaries) == 1, "记录重试时汇总头不能再发一遍"
 
     async def test_preserve_forward_sends_records_separately(self):
+        # 记录原样单独发属于「共存」行为（池内内容以单条形式出现），需要开 also_send
         p = make_plugin({"queue": {"digest_merge_min_count": 2,
                                    "digest_preserve_forward": True}})
         p.context = FakeCtx()
@@ -339,11 +340,14 @@ class TestFlush:
             card_preview_mode="source",
         )
         p._digest_enqueue(TARGET, [Plain(text="第一条")], "", rule_key="rk",
-                          sender_name="甲", sender_id="1", interval_minutes=60)
+                          sender_name="甲", sender_id="1", interval_minutes=60,
+                          also_send=True)
         p._digest_enqueue(TARGET, [record], "", rule_key="rk",
-                          sender_name="乙", sender_id="2", interval_minutes=60)
+                          sender_name="乙", sender_id="2", interval_minutes=60,
+                          also_send=True)
         p._digest_enqueue(TARGET, [Plain(text="第二条")], "", rule_key="rk",
-                          sender_name="丙", sender_id="3", interval_minutes=60)
+                          sender_name="丙", sender_id="3", interval_minutes=60,
+                          also_send=True)
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
@@ -368,6 +372,7 @@ class TestFlush:
                 [_ForwardNodes([Node(content=[Plain(text=name)], name=name, uin=uid)],
                                card_preview_mode="source")],
                 "", rule_key="rk", sender_name=name, sender_id=uid, interval_minutes=60,
+                also_send=True,
             )
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
@@ -423,7 +428,8 @@ class TestFlush:
             card_preview_mode="source",
         )
         p._digest_enqueue(TARGET, [record], "来源头", rule_key="rk",
-                          sender_name="甲", sender_id="1", interval_minutes=60)
+                          sender_name="甲", sender_id="1", interval_minutes=60,
+                          also_send=True)
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
@@ -492,11 +498,29 @@ class TestFlush:
         pool = next(iter(restored._digest_pool_store.values()))
         assert pool["daily_at"] == "07:30"
 
-    async def test_below_threshold_sends_individually(self):
+    async def test_below_threshold_without_coexist_sends_record_not_single(self):
+        # 没开共存：凑不够门槛也合并成一条记录（汇总提示 + 这一条内容），不单发
         p = make_plugin({"queue": {"digest_merge_min_count": 3}})
         p.context = FakeCtx()
         p._digest_enqueue(TARGET, [Plain(text="唯一一条")], "来源头\n\n", rule_key="rk",
                           source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+
+        assert len(p.context.sent) == 1
+        _, result = p.context.sent[0]
+        nodes = _nodes_of(result)
+        assert nodes, "发出去的仍是记录，不是单条消息"
+        texts = [c.text for node in nodes for c in node.content if isinstance(c, Plain)]
+        assert any("定时汇总" in (t or "") for t in texts), "记录顶部仍带汇总提示"
+        assert "唯一一条" in texts, "这一条内容也装进记录里"
+        assert p._digest_total_count() == 0
+
+    async def test_below_threshold_sends_individually_when_coexist(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 3}})
+        p.context = FakeCtx()
+        p._digest_enqueue(TARGET, [Plain(text="唯一一条")], "来源头\n\n", rule_key="rk",
+                          source_umo=SOURCE, interval_minutes=60, also_send=True)
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
 
@@ -511,7 +535,7 @@ class TestFlush:
         target = "tg-main:GroupMessage:444"
         for text in ("a", "b"):
             p._digest_enqueue(target, [Plain(text=text)], "", rule_key="rk",
-                              source_umo=SOURCE, interval_minutes=60)
+                              source_umo=SOURCE, interval_minutes=60, also_send=True)
         key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
         assert len(p.context.sent) == 2, "目标平台不支持合并转发时逐条发"
@@ -529,7 +553,8 @@ class TestFlush:
         assert p._digest_total_count() == 2, "发送失败的消息必须留在池里，不能静默丢掉"
         assert p._digest_pool_store[key]["due_at"] > time.time()
 
-    async def test_partial_merge_failure_falls_back_to_single_sends(self, monkeypatch):
+    async def test_partial_merge_failure_without_coexist_keeps_batch(self, monkeypatch):
+        """没开共存：合并失败只留在池里等下轮，绝不拆成单条（单图回退拦截）。"""
         p = make_plugin({"queue": {"digest_merge_min_count": 2}})
         p.context = FakeCtx()
         for text in ("a", "b"):
@@ -541,9 +566,37 @@ class TestFlush:
 
         monkeypatch.setattr(digest_mod, "_digest_send_merged", fail_merged)
         key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is False
+        assert p.context.sent == [], "一条都不单发"
+        assert p._digest_total_count() == 2, "整批留在池里下一轮重试"
+
+    async def test_partial_merge_failure_falls_back_to_single_sends_when_coexist(self, monkeypatch):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk",
+                              source_umo=SOURCE, interval_minutes=60, also_send=True)
+
+        async def fail_merged(*_args, **_kwargs) -> set:
+            return set()
+
+        monkeypatch.setattr(digest_mod, "_digest_send_merged", fail_merged)
+        key = next(iter(p._digest_pool_store))
         assert await p._digest_flush(key) is True
-        assert len(p.context.sent) == 2, "合并失败后应退回逐条单独发"
+        assert len(p.context.sent) == 2, "共存模式下才退回逐条单独发"
         assert p._digest_total_count() == 0
+
+    async def test_default_summary_has_no_rule_name(self):
+        p = make_plugin({"queue": {"digest_merge_min_count": 2}})
+        p.context = FakeCtx()
+        for text in ("a", "b"):
+            p._digest_enqueue(TARGET, [Plain(text=text)], "", rule_key="rk", rule_label="#1",
+                              rule_name="吃瓜", source_umo=SOURCE, interval_minutes=60)
+        key = next(iter(p._digest_pool_store))
+        assert await p._digest_flush(key) is True
+        summary = _summary_of(p.context.sent[0][1])
+        assert "定时汇总" in summary and "2 条消息" in summary
+        assert "吃瓜" not in summary and "规则" not in summary, "默认汇总头不带规则名"
 
     async def test_summary_hides_sources_when_header_hidden(self):
         p = make_plugin({"queue": {"digest_merge_min_count": 1}})

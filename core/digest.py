@@ -7,7 +7,11 @@
 池子；到点时：
 
 - 池内条数 ≥ `digest_merge_min_count`（默认 2）→ 合并成一条合并转发（聊天记录）发出；
-- 条数更少 → 按原样逐条单独发（避免「两条消息也包一个记录」）；
+- 条数更少 → 默认也合并成一条记录（汇总提示 + 这一条内容，例如「顶部提示 + 一张图」），
+  避免一条消息也刷屏；开了「汇总的同时照常转发」时才按原样逐条单独发；
+- 「汇总的同时照常转发」（`digest_also_send`）关闭时（默认），进了池的内容不会在
+  发送失败时被拆成单条甩出去：合并失败整批留在池里等下一轮。只有开了共存才会出现
+  「正常转发 + 汇总」以及失败时逐条兜底；
 - 目标平台不支持合并转发（非 QQ 系 / satori）→ 一律逐条单独发，跨平台目标不会因为
   Nodes 降级成 `[聊天记录]` 占位而丢内容；
 - `digest_preserve_forward`（全局默认，规则可单独覆盖）开启时，本身是聊天记录的
@@ -138,7 +142,10 @@ def _digest_identity_label(self) -> str:
 
 def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: str = "",
                          part: tuple[int, int] | None = None, daily_at: str = "") -> str:
-    """汇总头：周期 + 条数（+ 来源会话 / 规则名 / 分批序号）。
+    """汇总头：周期 + 条数（+ 来源会话 / 分批序号）。
+
+    默认文案不带规则名 / 规则编号：那是管理员视角的东西，目标群看不懂；想带上时
+    在自定义模板（`digest_header_template`）里写 `{rule}` 即可。
 
     `daily_at` 非空时按「每日 HH:MM」展示；来源会话只在规则没隐藏来源头时列出——
     隐藏来源头是「不想让目标看到来源」，汇总头里写来源等于绕过该开关。
@@ -169,9 +176,6 @@ def _digest_summary_text(self, items: list, interval_minutes: int, rule_label: s
     lines = [head]
     if sources_text:
         lines.append("来源：" + sources_text)
-    if rule_label and not str(rule_label).startswith("#"):
-        # 规则编号是管理员视角的内部标识，目标群成员看不懂，不往记录里写
-        lines.append(f"规则：{rule_label}")
     return "\n".join(lines)
 
 
@@ -184,7 +188,8 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
                     show_source: bool = True,
                     use_proxy: bool = False, proxy_url: str | None = None,
                     msg_id: str = "",
-                    preserve_forward: bool | None = None) -> bool:
+                    preserve_forward: bool | None = None,
+                    also_send: bool | None = None) -> bool:
     """把一条消息放进定时汇总池（不发送），到点由 worker 合并发出。
 
     入池前检查两级上限：全局 `queue_max_size`（与发送队列共用同一个总上限，
@@ -219,6 +224,10 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
         # 规则级「保留原有聊天记录」：池子按规则+目标独立，入池时记下当前规则的值，
         # 之后规则改了也会在下一条消息入池时更新
         pool["preserve_forward"] = preserve_forward
+    if isinstance(also_send, bool):
+        # 共存开关（汇总的同时照常转发）决定这个池子「能不能单发」：关闭时池内任何内容
+        # 都只能按周期发出，失败也不拆单条（见 _digest_flush）
+        pool["also_send"] = also_send
     items = pool.setdefault("items", [])
     if len(items) >= _DIGEST_MAX_POOL_ITEMS:
         logger.error(
@@ -291,6 +300,7 @@ def _digest_save(self, *, force: bool = False) -> None:
             "interval_minutes": max(int(pool.get("interval_minutes") or 0), 1),
             "daily_at": str(pool.get("daily_at") or ""),
             "preserve_forward": pool.get("preserve_forward"),
+            "also_send": pool.get("also_send"),
             "items": items,
         }
     try:
@@ -359,6 +369,8 @@ def _digest_restore(self) -> None:
         }
         if isinstance(raw.get("preserve_forward"), bool):
             pools[key]["preserve_forward"] = raw["preserve_forward"]
+        if isinstance(raw.get("also_send"), bool):
+            pools[key]["also_send"] = raw["also_send"]
         restored += len(items)
     if dropped:
         logger.warning(
@@ -487,6 +499,7 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
                     "interval_minutes": minutes,
                     "daily_at": daily_at,
                     "preserve_forward": self._rule_digest_preserve_forward(new_rule),
+                    "also_send": self._digest_also_send_for(new_rule),
                 }
                 pools[dest_key] = dest
             elif not dest.get("rule_label"):
@@ -750,6 +763,8 @@ async def _digest_flush_guarded(self, key: str) -> bool:
 async def _digest_flush(self, key: str) -> bool:
     """到点发送一个汇总池：够门槛就合并成一条聊天记录，不够就逐条单独发。
 
+    单独发只发生在「共存」模式下（池子记录了规则的 `digest_also_send`）：没开共存时
+    池内内容只以汇总记录形式出现——合并失败整批留池重试，不够门槛也照样合并成记录。
     开启 `digest_preserve_forward` 时，本身是聊天记录的条目原样单独发、不塞进汇总
     记录，其余普通消息仍按门槛合并（记录套记录在部分协议端显示 / 展开都更差）。
     每日定点池（`daily_at` 非空）本轮发完后把 `due_at` 顺延到下一次该时刻，
@@ -786,10 +801,14 @@ async def _digest_flush(self, key: str) -> bool:
     sent: set[str] = set()
     preserved: list = []
     merge_items = items
+    # 这个池子的内容「能不能单发」：只有开了「汇总的同时照常转发」才可以。
+    # 关闭（默认）时池里攒下的消息按规则只该以汇总形式出现，失败就整批留在池里等
+    # 下一轮，绝不拆成一条条发进群里（用户看到的就是单图/单条刷屏）。
+    allow_single = bool(pool.get("also_send"))
     preserve = pool.get("preserve_forward")
     if not isinstance(preserve, bool):
         preserve = self._digest_preserve_forward()
-    if preserve and merge_supported:
+    if preserve and merge_supported and allow_single:
         preserved = [it for it in items if _digest_is_forward_item(it.get("chain") or ())]
         if preserved:
             kept = {it.get("uid") for it in preserved}
@@ -812,19 +831,46 @@ async def _digest_flush(self, key: str) -> bool:
         sent |= merged
         rest = [it for it in merge_items if it.get("uid") not in merged]
         if rest:
-            # 合并发送中途失败：没发出去的退回逐条单独发，至少不让消息卡在池里等下一小时
-            logger.warning(
-                f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总合并发送未完成，"
-                f"剩余 {len(rest)} 条改为逐条单独发送 → {target}"
-            )
-            sent |= await _digest_send_individually(self, pool, rest)
+            if allow_single:
+                # 共存模式：用户本来就允许这些内容单独出现，失败时退回逐条补发
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总合并发送未完成，"
+                    f"剩余 {len(rest)} 条改为逐条单独发送（共存模式）→ {target}"
+                )
+                sent |= await _digest_send_individually(self, pool, rest)
+            else:
+                # 未开共存：整批留在池里等下一轮，绝不拆成单条发
+                logger.warning(
+                    f"⚠️ [astrbot_plugin_msg_forward_cc] 定时汇总合并发送未完成，剩余 "
+                    f"{len(rest)} 条留在池里下一轮重试（未开「汇总同时照常转发」，不拆单发）→ {target}"
+                )
     elif merge_items:
-        if not merge_supported and len(items) >= min_count:
+        if allow_single:
+            if not merge_supported and len(items) >= min_count:
+                logger.info(
+                    f"ℹ️ [astrbot_plugin_msg_forward_cc] 目标平台不支持合并转发，"
+                    f"{len(items)} 条按时逐条单独发送 → {target}"
+                )
+            sent |= await _digest_send_individually(self, pool, merge_items)
+        elif merge_supported:
+            # 未开共存、条数不够合并门槛：也合并成一条记录发出（汇总提示 + 这一条内容），
+            # 只有一张图时效果就是「顶部提示 + 一张图」，既不单发刷屏也不丢内容
             logger.info(
-                f"ℹ️ [astrbot_plugin_msg_forward_cc] 目标平台不支持合并转发，"
-                f"{len(items)} 条按时逐条单独发送 → {target}"
+                f"ℹ️ [astrbot_plugin_msg_forward_cc] 未达合并门槛（{len(merge_items)} 条），"
+                f"按汇总记录发出（汇总提示 + 原内容）→ {target}"
             )
-        sent |= await _digest_send_individually(self, pool, merge_items)
+            sent |= await _digest_send_merged(
+                self, pool, list(merge_items), minutes,
+                rule_label=pool.get("rule_name") or pool.get("rule_label", ""),
+                daily_at=daily_at,
+            )
+        else:
+            # 目标平台不支持合并转发且未开共存：只能逐条发，至少保证内容送达
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 目标平台不支持合并转发，未开「汇总同时"
+                f"照常转发」无法打包，{len(merge_items)} 条按原样逐条发出 → {target}"
+            )
+            sent |= await _digest_send_individually(self, pool, merge_items)
     ok = len(sent) >= len(items)
     remaining = [it for it in (pool.get("items") or ())
                  if isinstance(it, dict) and it.get("uid") not in sent]
