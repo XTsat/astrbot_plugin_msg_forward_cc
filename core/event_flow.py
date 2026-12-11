@@ -329,6 +329,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         has_media=await _has_media(),
                         show_source=not bool(rule.get("hide_header", self._conf_get("default_hide_header", False))),
                         use_proxy=use_proxy, proxy_url=proxy_url,
+                        preserve_forward=self._rule_digest_preserve_forward(rule),
                     )
                     if not digest_also_send and digest_covers_all:
                         # 整条消息都进池：普通流程不再发（旧行为）

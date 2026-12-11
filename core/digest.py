@@ -10,8 +10,9 @@
 - 条数更少 → 按原样逐条单独发（避免「两条消息也包一个记录」）；
 - 目标平台不支持合并转发（非 QQ 系 / satori）→ 一律逐条单独发，跨平台目标不会因为
   Nodes 降级成 `[聊天记录]` 占位而丢内容；
-- 配置 `digest_preserve_forward` 开启时，本身是聊天记录的条目（展开后的 `Nodes`）
-  原样单独发、不塞进汇总记录，其余普通消息仍合并成一条——比全部逐条拆分少发很多。
+- `digest_preserve_forward`（全局默认，规则可单独覆盖）开启时，本身是聊天记录的
+  条目（展开后的 `Nodes`）原样单独发、不塞进汇总记录，其余普通消息仍合并成一条；
+  关闭（默认）则作为嵌套记录放进汇总记录里。
 
 汇总提示（「📦 定时汇总 · …」）默认作为记录内部的第一个节点，不额外发一条消息；
 配置 `digest_summary_mode` 可改成单独先发一条（separate）或完全不发（off）。
@@ -182,7 +183,8 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
                     has_media: bool = False,
                     show_source: bool = True,
                     use_proxy: bool = False, proxy_url: str | None = None,
-                    msg_id: str = "") -> bool:
+                    msg_id: str = "",
+                    preserve_forward: bool | None = None) -> bool:
     """把一条消息放进定时汇总池（不发送），到点由 worker 合并发出。
 
     入池前检查两级上限：全局 `queue_max_size`（与发送队列共用同一个总上限，
@@ -213,6 +215,10 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             "daily_at": daily_at,
         }
         pools[key] = pool
+    if isinstance(preserve_forward, bool):
+        # 规则级「保留原有聊天记录」：池子按规则+目标独立，入池时记下当前规则的值，
+        # 之后规则改了也会在下一条消息入池时更新
+        pool["preserve_forward"] = preserve_forward
     items = pool.setdefault("items", [])
     if len(items) >= _DIGEST_MAX_POOL_ITEMS:
         logger.error(
@@ -284,6 +290,7 @@ def _digest_save(self, *, force: bool = False) -> None:
             "due_at": float(pool.get("due_at") or 0.0),
             "interval_minutes": max(int(pool.get("interval_minutes") or 0), 1),
             "daily_at": str(pool.get("daily_at") or ""),
+            "preserve_forward": pool.get("preserve_forward"),
             "items": items,
         }
     try:
@@ -350,6 +357,8 @@ def _digest_restore(self) -> None:
             "daily_at": str(raw.get("daily_at") or ""),
             "items": items,
         }
+        if isinstance(raw.get("preserve_forward"), bool):
+            pools[key]["preserve_forward"] = raw["preserve_forward"]
         restored += len(items)
     if dropped:
         logger.warning(
@@ -477,6 +486,7 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
                     "due_at": float(pool.get("due_at") or 0.0),
                     "interval_minutes": minutes,
                     "daily_at": daily_at,
+                    "preserve_forward": self._rule_digest_preserve_forward(new_rule),
                 }
                 pools[dest_key] = dest
             elif not dest.get("rule_label"):
@@ -612,7 +622,11 @@ def _digest_pool_lines(self) -> list:
             wait_txt = f"{int(wait // 60)} 分钟后"
         label = pool.get("rule_label") or pool.get("rule_key") or "?"
         target = pool.get("target") or "?"
-        lines.append(f"  {label} → {target} | 攒 {count} 条 | {schedule} | {wait_txt}")
+        keep = pool.get("preserve_forward")
+        if not isinstance(keep, bool):
+            keep = self._digest_preserve_forward()
+        suffix = " | 记录单独发" if keep else ""
+        lines.append(f"  {label} → {target} | 攒 {count} 条 | {schedule} | {wait_txt}{suffix}")
     return lines
 
 
@@ -633,7 +647,8 @@ def _digest_status_text(self) -> str:
         f"  记录顶部标题：{self._digest_forward_source() or '协议端默认（群聊的聊天记录）'}",
         f"  记录外部文案：{self._digest_forward_prompt() or '协议端默认（[聊天记录]）'}",
         f"  记录内统一身份：{_digest_identity_label(self)}",
-        f"  保留原有聊天记录：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}",
+        f"  保留原有聊天记录（全局默认）：{'🟢 开启（记录单独发）' if self._digest_preserve_forward() else '⛔ 关闭（全部合并）'}"
+        f"（规则可在面板单独覆盖）",
         f"  待发消息：{total} 条",
     ]
     if not enabled:
@@ -644,7 +659,8 @@ def _digest_status_text(self) -> str:
         "\n说明：周期内到达的消息先攒着不发送，到点把攒下的合并成一条聊天记录发出；"
         "规则可设「周期分钟」或「每天 HH:MM」二选一（同时设置以每日定点为准）；"
         "条数少于合并门槛时改为逐条单独发；目标平台不支持合并转发时同样逐条发；"
-        "开启「保留原有聊天记录」（配置 digest_preserve_forward）后，聊天记录原样单独发；"
+        "开启「保留原有聊天记录」（全局 digest_preserve_forward，规则可单独覆盖）后，"
+        "聊天记录原样单独发，否则作为嵌套记录放进汇总记录里；"
         "开启「汇总同时照常转发」（/mf digest also）后消息会正常转发、汇总到点再发一遍。"
     )
     lines.append(
@@ -770,7 +786,10 @@ async def _digest_flush(self, key: str) -> bool:
     sent: set[str] = set()
     preserved: list = []
     merge_items = items
-    if self._digest_preserve_forward() and merge_supported:
+    preserve = pool.get("preserve_forward")
+    if not isinstance(preserve, bool):
+        preserve = self._digest_preserve_forward()
+    if preserve and merge_supported:
         preserved = [it for it in items if _digest_is_forward_item(it.get("chain") or ())]
         if preserved:
             kept = {it.get("uid") for it in preserved}
