@@ -50,6 +50,9 @@ const state = {
   recordCompact: false,
   recordLayoutLoaded: false,
   masonryFrame: null,
+  umoPickerTarget: "",
+  umoPickerUmos: [],
+  umoPickerSelected: new Set(),
   graphPositions: {},
   graphView: { scale: 1, tx: 0, ty: 0 },
   graphContentWidth: 0,
@@ -185,6 +188,14 @@ const els = {
   ruleMoveUp: document.getElementById("rule-move-up"),
   ruleMoveDown: document.getElementById("rule-move-down"),
   ruleMoveClose: document.getElementById("rule-move-close"),
+  umoPicker: document.getElementById("umo-picker"),
+  umoPickerTitle: document.getElementById("umo-picker-title"),
+  umoPickerSearch: document.getElementById("umo-picker-search"),
+  umoPickerBot: document.getElementById("umo-picker-bot"),
+  umoPickerList: document.getElementById("umo-picker-list"),
+  umoPickerHint: document.getElementById("umo-picker-hint"),
+  umoPickerOk: document.getElementById("umo-picker-ok"),
+  umoPickerCancel: document.getElementById("umo-picker-cancel"),
   modalTitle: document.getElementById("modal-title"),
   modalDesc: document.getElementById("modal-desc"),
   modalInput: document.getElementById("modal-input"),
@@ -2288,6 +2299,100 @@ async function saveSettings() {
   }
 }
 
+function splitUmoLines(value) {
+  return String(value || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function renderUmoPickerBots() {
+  if (!els.umoPickerBot) return;
+  const bots = new Map();
+  for (const item of state.umoPickerUmos) {
+    const platform = String(item.platform || "").trim();
+    if (!platform || bots.has(platform)) continue;
+    bots.set(platform, item.bot_label || `${item.platform_label || platform}（${platform}）`);
+  }
+  els.umoPickerBot.innerHTML = `<option value="">全部机器人</option>` + Array.from(bots.entries())
+    .map(([platform, label]) => `<option value="${escapeHtml(platform)}">${escapeHtml(label)}</option>`)
+    .join("");
+  els.umoPickerBot.value = "";
+}
+
+function renderUmoPickerList() {
+  if (!els.umoPickerList) return;
+  const query = String(els.umoPickerSearch.value || "").trim().toLowerCase();
+  const botFilter = els.umoPickerBot ? els.umoPickerBot.value : "";
+  const rows = state.umoPickerUmos.filter((item) => {
+    if (botFilter && String(item.platform || "") !== botFilter) return false;
+    if (!query) return true;
+    return [item.name, item.display_name, item.auto_name, item.user_alias, item.umo, item.session_id, item.platform, item.platform_label, item.message_type_label, item.bot_label]
+      .some((v) => String(v || "").toLowerCase().includes(query));
+  });
+  if (rows.length === 0) {
+    els.umoPickerList.innerHTML = `<li class="umo-picker-empty">${query ? "没有匹配的会话；可直接关闭后在文本框手动输入" : "还没有记录过的会话；可直接关闭后手动输入"}</li>`;
+  } else {
+    els.umoPickerList.innerHTML = rows.map((item) => {
+      const selected = state.umoPickerSelected.has(item.umo);
+      const meta = [item.bot_label || item.platform_label, item.message_type_label].filter(Boolean).join(" · ");
+      return `
+        <li class="umo-picker-item${selected ? " is-selected" : ""}" data-umo="${escapeHtml(item.umo)}">
+          <input type="checkbox" ${selected ? "checked" : ""} aria-label="选择 ${escapeHtml(item.name || item.umo)}" />
+          <span class="umo-picker-main">
+            <span class="umo-picker-name">${escapeHtml(item.display_name || item.name || item.session_id || item.umo)}</span>
+            <span class="umo-picker-meta">${escapeHtml(meta)} ${item.session_id ? `· ID ${escapeHtml(item.session_id)}` : ""}</span>
+            <span class="umo-picker-id">${escapeHtml(item.umo)}</span>
+          </span>
+        </li>`;
+    }).join("");
+  }
+  const count = state.umoPickerSelected.size;
+  els.umoPickerHint.textContent = `已选 ${count} 个`;
+  els.umoPickerOk.textContent = count ? `确认（${count}）` : "确认";
+}
+
+async function openUmoPicker(targetId) {
+  const textarea = document.getElementById(targetId);
+  if (!textarea || !els.umoPicker) return;
+  state.umoPickerTarget = targetId;
+  state.umoPickerSelected = new Set(splitUmoLines(textarea.value));
+  els.umoPickerTitle.textContent = targetId === "rule-sources" ? "选择来源会话" : "选择目标会话";
+  els.umoPickerSearch.value = "";
+  els.umoPickerList.innerHTML = '<li class="umo-picker-empty">正在读取会话列表…</li>';
+  els.umoPickerHint.textContent = "";
+  els.umoPicker.hidden = false;
+  try {
+    const data = await apiGet("panel/umos");
+    state.umoPickerUmos = Array.isArray(data.umos) ? data.umos : [];
+  } catch (error) {
+    state.umoPickerUmos = [];
+    toast(`读取会话列表失败：${errorMessage(error)}`, true);
+  }
+  if (els.umoPicker.hidden) return;
+  renderUmoPickerBots();
+  renderUmoPickerList();
+  setTimeout(() => {
+    els.umoPickerSearch.focus();
+    els.umoPickerSearch.select();
+  }, 30);
+}
+
+function closeUmoPicker(apply) {
+  if (!els.umoPicker || els.umoPicker.hidden) return;
+  if (apply) {
+    const textarea = document.getElementById(state.umoPickerTarget);
+    if (textarea) {
+      const existing = splitUmoLines(textarea.value);
+      const known = new Set(state.umoPickerUmos.map((item) => item.umo));
+      const manual = existing.filter((umo) => !known.has(umo));
+      const next = [];
+      for (const umo of [...manual, ...state.umoPickerSelected]) {
+        if (umo && !next.includes(umo)) next.push(umo);
+      }
+      textarea.value = next.join("\n");
+    }
+  }
+  els.umoPicker.hidden = true;
+}
+
 function bindEvents() {
   els.tabs.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-tab]");
@@ -2621,6 +2726,37 @@ function bindEvents() {
       renderGraphEditor();
     }
   });
+  els.ruleForm.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-umo-pick]");
+    if (!button) return;
+    event.preventDefault();
+    openUmoPicker(button.dataset.umoPick);
+  });
+  els.umoPickerList.addEventListener("click", (event) => {
+    const item = event.target.closest(".umo-picker-item[data-umo]");
+    if (!item) return;
+    const umo = item.dataset.umo || "";
+    const checkbox = item.querySelector("input[type=checkbox]");
+    if (event.target === checkbox) {
+      if (checkbox.checked) state.umoPickerSelected.add(umo);
+      else state.umoPickerSelected.delete(umo);
+    } else {
+      if (state.umoPickerSelected.has(umo)) state.umoPickerSelected.delete(umo);
+      else state.umoPickerSelected.add(umo);
+      if (checkbox) checkbox.checked = state.umoPickerSelected.has(umo);
+    }
+    item.classList.toggle("is-selected", state.umoPickerSelected.has(umo));
+    const count = state.umoPickerSelected.size;
+    els.umoPickerHint.textContent = `已选 ${count} 个`;
+    els.umoPickerOk.textContent = count ? `确认（${count}）` : "确认";
+  });
+  els.umoPickerSearch.addEventListener("input", () => renderUmoPickerList());
+  els.umoPickerBot.addEventListener("change", () => renderUmoPickerList());
+  els.umoPickerOk.addEventListener("click", () => closeUmoPicker(true));
+  els.umoPickerCancel.addEventListener("click", () => closeUmoPicker(false));
+  els.umoPicker.addEventListener("click", (event) => {
+    if (event.target === els.umoPicker) closeUmoPicker(false);
+  });
   els.graphRuleId.addEventListener("click", () => openRuleMoveModal());
   els.graphRuleId.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {
@@ -2803,6 +2939,10 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (els.umoPicker && !els.umoPicker.hidden) {
+      closeUmoPicker(false);
+      return;
+    }
     if (els.ruleMoveModal && !els.ruleMoveModal.hidden) {
       closeRuleMoveModal();
       return;

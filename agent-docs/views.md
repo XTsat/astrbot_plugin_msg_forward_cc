@@ -78,6 +78,7 @@
 - 后端接口在 `core/panel.py`，`main.py` 只保留三个一行委托方法 `api_panel_state` / `api_panel_records` / `api_panel_action`；路由注册见 `_register_view_apis`（`context.register_web_api`，路由前缀 `/astrbot_plugin_msg_forward_cc`；旧版没有 `register_web_api` 时记日志跳过，不影响插件其余功能）：
   - `GET /astrbot_plugin_msg_forward_cc/panel/state` → 统计 + 规则 + 发送队列 + 汇总池；
   - `GET /astrbot_plugin_msg_forward_cc/panel/settings` → 全局设置字段结构、选项与当前值；
+  - `GET /astrbot_plugin_msg_forward_cc/panel/umos` → AstrBot 记录过的会话别名 + 当前规则出现的 UMO（新建规则的选择会话弹窗用，支持前端搜索多选、按机器人 `platform` 单独筛选；找不到可手动输入）；
   - `GET /astrbot_plugin_msg_forward_cc/panel/records` → 转发记录（`limit` ≤ 500 / `status` / `keyword` 可选；`media` 只返回索引 / 类别 / 名称，不含本地路径）；
   - `GET /astrbot_plugin_msg_forward_cc/panel/media` → 按 `record`+`index`（转发记录）/ `pool`+`uid`+`index`（汇总池条目）/ `queue`+`uid`+`index`（发送队列条目）取内联预览（本地文件：图片 / 语音 ≤ 6 MB、视频 ≤ 32 MB 返回 base64 data URL，远程 URL 返回 URL，过大 / 失效返回占位标记；路径只取服务端保存的线索，不接受前端传路径）；
   - `POST /astrbot_plugin_msg_forward_cc/panel/action` → 动作白名单，body 为 `{"action": ..., ...}`，写操作逐项校验编号 / 参数，非法返回 400。

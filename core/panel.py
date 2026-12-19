@@ -1440,6 +1440,10 @@ async def _api_umos(self) -> object:
                 return
             info = _parse_umo(raw)
             info["platform_label"] = _platform_umo_label(self, info["platform"], labels)
+            bot_label = info["platform_label"] or info["platform"]
+            if info["platform"] and info["platform"] not in bot_label:
+                bot_label = f"{bot_label}（{info['platform']}）"
+            info["bot_label"] = bot_label
             info["auto_name"] = str(auto_name or "").strip()
             info["user_alias"] = str(user_alias or "").strip()
             info["display_name"] = info["user_alias"] or info["auto_name"]

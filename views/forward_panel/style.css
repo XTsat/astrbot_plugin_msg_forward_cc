@@ -1431,6 +1431,118 @@ body.is-resizing-page {
   border-bottom-color: var(--accent);
 }
 
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+.umo-picker-card {
+  width: min(92vw, 600px);
+}
+
+.umo-picker-filters {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+  margin: var(--sp-2) 0;
+}
+
+#umo-picker-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#umo-picker-bot {
+  flex: 0 1 220px;
+  min-width: 140px;
+}
+
+.umo-pick-btn {
+  border-color: var(--accent-soft-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.umo-pick-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.umo-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: min(46vh, 340px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.umo-picker-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+.umo-picker-item:hover {
+  background: var(--panel-2);
+}
+
+.umo-picker-item.is-selected {
+  background: var(--accent-soft);
+}
+
+.umo-picker-item input {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+
+.umo-picker-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.umo-picker-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.umo-picker-meta,
+.umo-picker-id {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.umo-picker-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-xs);
+}
+
+.umo-picker-empty {
+  padding: var(--sp-4);
+  color: var(--muted);
+  text-align: center;
+}
+
+.umo-picker-hint {
+  margin-top: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
 .rule-move-row {
   display: flex;
   align-items: center;

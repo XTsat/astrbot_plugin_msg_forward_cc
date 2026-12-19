@@ -82,14 +82,20 @@
         </div>
         <form class="rule-form" id="rule-form" hidden>
           <div class="form-grid">
-            <label class="field">
-              <span class="field-label">来源会话（每行一条 UMO）</span>
+            <div class="field">
+              <div class="field-label field-label-row">
+                <span>来源会话（每行一条 UMO）</span>
+                <button type="button" class="small umo-pick-btn" data-umo-pick="rule-sources">选择会话</button>
+              </div>
               <textarea class="textarea" id="rule-sources" rows="3" placeholder="aiocqhttp:GroupMessage:123456" spellcheck="false"></textarea>
-            </label>
-            <label class="field">
-              <span class="field-label">目标会话（每行一条 UMO）</span>
+            </div>
+            <div class="field">
+              <div class="field-label field-label-row">
+                <span>目标会话（每行一条 UMO）</span>
+                <button type="button" class="small umo-pick-btn" data-umo-pick="rule-targets">选择会话</button>
+              </div>
               <textarea class="textarea" id="rule-targets" rows="3" placeholder="aiocqhttp:GroupMessage:654321" spellcheck="false"></textarea>
-            </label>
+            </div>
             <label class="field">
               <span class="field-label">备注（可选）</span>
               <input class="input" id="rule-remark" type="text" maxlength="60" placeholder="例如：主群 ↔ 测试群" />
@@ -363,6 +369,23 @@
         </div>
         <div class="modal-actions">
           <button id="rule-move-close" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="umo-picker" hidden>
+      <div class="modal-card umo-picker-card" role="dialog" aria-modal="true" aria-labelledby="umo-picker-title">
+        <h3 class="modal-title" id="umo-picker-title">选择会话</h3>
+        <p class="modal-desc" id="umo-picker-desc">找不到可关闭后手动输入 UMO。</p>
+        <div class="umo-picker-filters">
+          <input class="input" id="umo-picker-search" type="search" placeholder="搜索群名、昵称、别名或 UMO" aria-label="搜索会话" />
+          <select class="select" id="umo-picker-bot" aria-label="按机器人筛选"></select>
+        </div>
+        <ul class="umo-picker-list" id="umo-picker-list"></ul>
+        <div class="umo-picker-hint" id="umo-picker-hint"></div>
+        <div class="modal-actions">
+          <button id="umo-picker-cancel" type="button">取消</button>
+          <button class="primary" id="umo-picker-ok" type="button">确认</button>
         </div>
       </div>
     </div>
