@@ -8,6 +8,9 @@
 - 新增配置项 → 先在 `_conf_schema.json` 补 schema，再在代码中实现读写；schema 里有的项必须在 README 配置表中出现（漏写 = 文档不全）
 - **格式是扁平字典**：顶层 key 就是配置项 key，值是该配置项的 schema 节点（见下方示例）。**没有 `fields` 数组、没有 `schemaVersion` 之类的自造外壳**——AstrBot 直接把整个 JSON 当「key → 节点」解析，套错外壳等于没有配置项
 - 常用节点字段：`type`（必填，`string`/`text`/`int`/`float`/`bool`/`object`/`list`/`dict`/`template_list`）、`description`（WebUI 显示的配置名）、`hint`（右侧问号里的补充说明）、`default`、`options`+`labels`+`subtitles`（下拉选项）、`slider`（`{"min","max","step"}`，仅 int/float）、`secret`（密钥类字符串遮罩显示）、`invisible`、`items`（`object`/`dict` 的子 schema）、`_special`（用户/会话选择器、`select_provider` 模型选择器等）
+- **`hint` 只写「用户必须知道、又看不到」的事，够用就删短**：填这一项前非知道不可的就写全（占位符与变量表、格式示例、取值后果都放在这里，用户不用去翻 README）；不是非知道不可的行业原理、实现依据、变更历史、上游行为推演、内部提示词全文一律删掉。长度跟着必要性走——一句话够就一句话，确实需要列 10 个占位符就列 10 个，**不以字数论好坏**。判据：假设用户只点开这一条问号，能不能把值填对？能就是够用，多的都是噪音。
+  - ✅ 需要就留全：`"hint": "支持占位符：{window} 周期、{count} 条数、{user} 触发者、{top} 排行前三……（确有十来个变量就全部列出）"`
+  - ❌ 不需要就别写：`"hint": "该功能基于上游 OpenAPI 的 read-Cursor 语义实现，日志里每次翻页都会重打 debug 信息，因此并发调大并不会更快……"`
 - 让用户选模型：`"provider_id": {"type": "string", "description": "用哪个提供商", "default": "", "_special": "select_provider", "hint": "留空 = 用当前会话的对话模型"}`。**留空必须能用**（回落当前会话模型）；解析与失败处理见 [`llm.md`](llm.md)。
 - 配置分组用 `object` 嵌套表达（子 schema 放 `items`），WebUI 会按层级展示；**不要在 schema 里发明分组字段**。什么时候分组、怎么折叠见下方「分组与折叠」
 - 配置项在文档（README 配置表、CHANGELOG）中引用时，**中文名在前、英文 key 在后**：统一写成「中文名（`key`）」形式，例如「超时时间（`timeout`）」「转发图片到其它群（`forward_image`）」；中文名取自 `_conf_schema.json` 的 `description` 字段（`hint` 是问号提示，不要用它当配置名），`key` 用反引号包裹。
