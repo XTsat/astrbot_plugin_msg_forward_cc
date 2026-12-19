@@ -96,7 +96,7 @@
 ## 本项目 metadata
 
 - `name`：`astrbot_plugin_msg_forward_cc`；`display_name`：跨平台消息转发；`author`：XTsat；`repo`：`https://github.com/XTsat/astrbot_plugin_msg_forward_cc`。
-- `version`：当前 `v0.11.5`（唯一版本源，发版时改；日常提交不碰）。
+- `version`：当前 `v0.12.0`（唯一版本源，发版时改；日常提交不碰）。
 - `astrbot_version`：`">=4.29.0"`（WebUI 转发面板依赖 `views/` 插件页面与插件 Web API，`views/` 自 AstrBot 4.29.0 起被识别；旧版会拒绝加载本插件。与上游模板的 3.12+ 口径不冲突——那是最低 Python 版本，不是 AstrBot 版本）。
 - `views`：1 项——`name: forward_panel`（= 目录 `views/forward_panel/`）、`title: 转发面板`、`description: 查看转发记录，管理转发规则、发送队列与定时汇总池`；`.astrbot-plugin/i18n/{zh-CN,en-US}.json` 同步 `views.forward_panel.title` / `description`。页面实现见 [`views.md`](views.md)。注意显示名靠 `views` 字段自 4.30.0 起才被读取，4.29.x 上回落成目录名 `forward_panel`（纯显示降级，页面与功能照常）。
 - `support_platforms`：19 项（aiocqhttp / qq_official / qq_official_webhook / telegram / wecom / wecom_ai_bot / lark / dingtalk / discord / slack / kook / vocechat / weixin_official_account / weixin_oc / satori / misskey / line / matrix / mattermost），写 `ADAPTER_NAME_2_TYPE` 的 key。
