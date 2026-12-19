@@ -1,0 +1,8 @@
+{
+  "views": {
+    "forward_panel": {
+      "title": "Forward Panel",
+      "description": "Review forwarded message records and manage rules, the send queue and digest pools"
+    }
+  }
+}

@@ -71,5 +71,14 @@
 
 ## 本项目
 
-- 本项目**不提供** WebUI 可视化视图（无 `views/`、`pages/` 目录，也没有 `.astrbot-plugin/i18n`）：全部交互走聊天指令 + 配置表单，只是让用户填几个配置项时 `_conf_schema.json` 就够了。
-- 若未来确实需要视图（表单复杂、状态面板 / 日志 / 文件上传下载 / SSE 实时流 / 图表），按本页全文执行；`views/<view>/index.html` 是唯一入口，不新建 `pages/`。
+- 本项目提供 **WebUI 转发面板**：`views/forward_panel/`（`index.html` / `app.js` / `style.css`），独立插件页面，`metadata.yaml` 已声明 `views[].title = 转发面板`，`.astrbot-plugin/i18n/{zh-CN,en-US}.json` 有对应 `views.forward_panel.title` / `description`。不新建 `pages/`。
+- 面板分四个标签页：**转发记录**（最近转发事件，按状态筛选 / 关键词搜索 / 清空）、**节点图**（规则的完整管理入口：新建 / 复制 / 删除 / 上移下移、编辑启用 / 隐藏来源头 / 备注 / 目标会话 / 内容类型 / 转发方式与池子、拖动排序与改来源；白板缩放平移）、**发送队列**（状态、暂停 / 恢复 / 立即排空 / 清空积压；积压按规则分组，每条可删除、可拖动排序）、**定时汇总**（汇总池、单独或全部立即发送、清空；池内每条消息可删除、可拖动排序）。原「规则」列表页已移除，其能力全部并入节点图。
+- 拖动排序用原生 HTML5 Drag & Drop（`draggable` 的把手是 `.drag-handle`，避免与按钮点击冲突），只在同一个规则队列桶 / 同一个汇总池内重排；落点后把完整 uid 顺序提交给后端校验，取消则重渲染回状态快照。沙箱里没有 `localStorage`，拖动状态只在前端内存，不持久化。
+- 节点图用白板式固定视口：内容装在 `#graph-viewport` 里，靠 `transform: translate(tx,ty) scale(k)` 实现滚轮缩放（0.35–2.4 倍，以光标为锚点）与左键拖空白平移（`touch-action: none`，指针拖动），背景点阵随缩放/平移同步移动；节点与 `<path>` 贝塞尔连线都在白板内容坐标系里（节点绝对定位，连线按节点尺寸与位置实时计算），拖动节点时位移按当前缩放折算；节点拖动/选中用 Pointer Events，位置只存前端内存（`state.graphPositions`），缩放平移也存在前端内存（`state.graphView`，刷新恢复 100% / 原点）；把出口节点拖到另一个来源节点上会弹确认后调 `rule_set_source` 改来源；点击节点在节点旁边弹出悬浮编辑面板（绝对定位于画布内、跟着画布滚动，位置按节点位置左右/上下翻转避让）修改规则（`rule_quick_update`：内容类型、转发方式 / 池子、目标会话、备注、启停、隐藏来源头）；点击画布空白处或按 Esc 收起面板。节点图与悬浮编辑器的交互不走 `localStorage`。
+- 后端接口在 `core/panel.py`，`main.py` 只保留三个一行委托方法 `api_panel_state` / `api_panel_records` / `api_panel_action`；路由注册见 `_register_view_apis`（`context.register_web_api`，路由前缀 `/astrbot_plugin_msg_forward_cc`；旧版没有 `register_web_api` 时记日志跳过，不影响插件其余功能）：
+  - `GET /astrbot_plugin_msg_forward_cc/panel/state` → 统计 + 规则 + 发送队列 + 汇总池；
+  - `GET /astrbot_plugin_msg_forward_cc/panel/records` → 转发记录（`limit` ≤ 200 / `status` / `keyword` 可选）；
+  - `POST /astrbot_plugin_msg_forward_cc/panel/action` → 动作白名单，body 为 `{"action": ..., ...}`，写操作逐项校验编号 / 参数，非法返回 400。
+- 前端**轮询**（4 秒一次，页面不可见时暂停）而不是 SSE；所有请求走 `bridge.apiGet` / `bridge.apiPost`，服务端字符串一律 `escapeHtml` 后再进 DOM；确认 / 输入用页面自建的弹窗（沙箱无 `allow-modals`，不能用 `window.confirm` / `prompt`）；结构色用宿主 `--astrbot-color-*`，强调与状态色自带亮暗两套 token。
+- **会话块（UMO）**：面板把 `平台:消息类型:会话ID` 解析成块——平台（按配置 `platform_names` 换成友好名）、群聊 / 私聊标签、会话名称（群名或对方昵称）+ 会话 ID，悬停显示完整 UMO。名称来自 `context.get_db().get_umo_aliases()`（AstrBot 会话别名，与 /data/trace 同源；`auto_name` 为入站消息带回的群名 / 昵称，`user_alias` 为用户自定义别名），旧版没有该能力或查库失败时降级为只显示会话 ID；别名带 30 秒 TTL 缓存。
+- 面板依赖插件页面与插件 Web API，故 `metadata.yaml` 的 `astrbot_version` 下限为 `>=4.29.0`；新增页面或调整路由时同步本页与 README 的「WebUI 转发面板」小节。

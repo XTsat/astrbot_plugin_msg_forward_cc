@@ -14,7 +14,7 @@
 
 基于 **AstrBot** 框架的跨平台消息转发插件（AGPL-3.0），用于在不同聊天平台（QQ、微信、Telegram、Discord 等）之间同步消息、桥接群聊。由 [Siaospeed/astrbot_plugin_msg_transfer](https://github.com/Siaospeed/astrbot_plugin_msg_transfer) 修改而来，作者 XTsat。
 
-核心能力：通过「转发规则」把 A 会话的消息自动同步到 B 会话，支持来源信息标注、规则启停与备注、多源多目标规则、消息过滤、用户黑白名单（按发送者 UID）、转发冷却、发送队列、定时汇总（定时队列池：攒一批按周期合并成一条聊天记录）、内容类型筛选、@ 转发与昵称反查、媒体本地化转发、媒体下载代理三态。
+核心能力：通过「转发规则」把 A 会话的消息自动同步到 B 会话，支持来源信息标注、规则启停与备注、多源多目标规则、消息过滤、用户黑白名单（按发送者 UID）、转发冷却、发送队列、定时汇总（定时队列池：攒一批按周期合并成一条聊天记录）、内容类型筛选、@ 转发与昵称反查、媒体本地化转发、媒体下载代理三态；WebUI 另提供「转发面板」页面（`views/forward_panel/`）管理与追踪规则、发送队列、定时汇总池与最近转发记录。
 
 最小依赖：AstrBot 4.x 运行时 + 纯 Python 标准库 + AstrBot API。文件清单与目录树见 [`agent-docs/structure.md`](agent-docs/structure.md)。
 
@@ -35,7 +35,7 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requir
 - **日志唯一来源** `from astrbot.api import logger`：禁止 `import logging` / `logging.getLogger(...)`（含「SDK 缺失时退回标准库」这类降级分支），禁止 `loguru` 等第三方日志库；日志必须带 `[astrbot_plugin_msg_forward_cc]` 前缀。**存量代码同样受检**：不因「历史遗留 / fork 带进来的旧写法」豁免，跑 `tools/sync-check.sh <项目路径>` 的「代码」栏，`❗日志存量` 即不合格。
 - **类型**：函数签名全量注解；禁止 `Any`；禁止 `# type: ignore`。
 - **并发**：禁止阻塞事件循环；渲染/计算重活走 `asyncio.to_thread` 或子进程。
-- **视图**：页面对后端只走 bridge，禁止裸 `fetch` / `new EventSource`（沙箱 iframe 里必然 401；本项目不提供视图，见 [`agent-docs/views.md`](agent-docs/views.md)）。
+- **视图**：页面对后端只走 bridge，禁止裸 `fetch` / `new EventSource`（沙箱 iframe 里必然 401）；本项目视图在 `views/forward_panel/`，细则见 [`agent-docs/views.md`](agent-docs/views.md)。
 - **错误**：外部 IO 必须 try/except 并记录日志；禁止静默吞异常、禁止空 `except: pass`。
 - **生图自带中文字体**：插件自己画图时**不得假定系统里有中文字体**（精简镜像常缺，缺了 Pillow 会把汉字画成方块且不报错）；字体文件随插件放（如 `assets/fonts/`）并按绝对路径加载，加载失败记日志并回落。选哪款字体是**推荐、不强制**：体积敏感时优先精简子集字体（[TTF-Min](https://github.com/XTsat/TTF-Min)），已有可用字体不必换。
 - **模型调用**：取 Provider 走「异步优先、同步回退」；`text_chat` 失败（超时 / 取不到模型 / 不支持图像）**禁止静默当作成功或放行**，必须显式报错或按配置降级；独立问答要隔离会话（`contexts=[]`）。细则见 [`agent-docs/llm.md`](agent-docs/llm.md)。
@@ -53,7 +53,7 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requir
 - **`hint` 只写用户必须知道的事**：填这一项前非知道不可的就写全（占位符表、格式示例、取值后果都在这里，别让人去翻 README），不是非知道不可的原理、依据、变更历史一概删掉——长度跟着必要性走，不以字数论。
 - 让用户选模型用 `_special: "select_provider"`，**留空 = 当前会话的对话模型**；解析见 [`agent-docs/llm.md`](agent-docs/llm.md)。
 - 依赖新版才有的字段或能力（如 `views` 的 ChatUI target）时，必须在 `metadata.yaml` 的 `astrbot_version` 写下限——旧版对未知字段**静默忽略**，填了不生效且不报错。
-- **页面显示名**：独立插件页的侧边栏 / 悬停卡片 / 详情页标题只认 `metadata.yaml` 的 `views[].title`，**不声明就回落成页面目录名**；目录名不像给人看的名词时声明一条最小 `views`（`name` 必须等于目录名）。`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默回落、页面与功能照常，属纯显示降级，不必因此抬高 `astrbot_version`。细则见 [`agent-docs/metadata.md`](agent-docs/metadata.md)。本项目当前不提供视图，这条留作将来加页面时的判据。
+- **页面显示名**：独立插件页的侧边栏 / 悬停卡片 / 详情页标题只认 `metadata.yaml` 的 `views[].title`，**不声明就回落成页面目录名**；目录名不像给人看的名词时声明一条最小 `views`（`name` 必须等于目录名）。`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默回落、页面与功能照常，属纯显示降级，不必因此抬高 `astrbot_version`。细则见 [`agent-docs/metadata.md`](agent-docs/metadata.md)。本项目已提供 `views/forward_panel/` 并在 `metadata.yaml` 声明 `views` 显示名「转发面板」；新增页面照此声明。
 - **改分组 / 合并分组的硬约束**：AstrBot 在插件 `__init__` **之前**按 schema 裁剪配置，schema 里没声明的键会被丢弃并写回磁盘。改分组时必须先把旧键保留为 `invisible: true`（当前 `media` / `at` / `platform`、旧开关 `forward_native_relay` / `forward_card_auto_rebuild` / `forward_max_depth`、以及 `queue` 里平铺的 5 个 `digest_*` 即如此），启动时由 `_migrate_config_groups()` / `_migrate_forward_mode()` / `_migrate_forward_layers()` / `_migrate_digest_subgroup()` 搬到新位置；迁移判据是「旧值 ≠ 旧分组默认值 且 新分组仍是新分组默认值」。确认所有用户升级完毕后，才能在下个大版本删掉隐藏旧项。
 
 ## 6. 指令注册与命令清单
@@ -87,7 +87,7 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requir
 
 > **CHANGELOG 硬标准（写在这里，不必翻页）**：每条必须能回答「使用者手上的版本到这个版本，他**感知到**什么不同」。出现类名/函数名/模块名、文件路径、源码后缀、缓存与并发策略、日志埋点、重构或依赖升级 = **不合规——格式再对也不合规**。纯内部改动不记入。**上一版用户没见过的行为改动只能记「新增」**——它下面的修复 / 变更只是这个新功能的组成部分，标成修复 / 变更 / 性能 = 不合规。逐条判据、正反例与 30 秒自检见 [`agent-docs/changelog.md`](agent-docs/changelog.md) 的「写作硬标准」。
 
-**本项目文档现状**：README 只有中文版（`README_en.md` 未建立）；AGPL-3.0 的 `LICENSE` 与 README 许可证说明按派生关系保留（上游「README 不写许可证」不适用）；CHANGELOG 存量条目为早期扁平式，新增条目按分组式书写；不提供 `views/`。
+**本项目文档现状**：README 只有中文版（`README_en.md` 未建立）；AGPL-3.0 的 `LICENSE` 与 README 许可证说明按派生关系保留（上游「README 不写许可证」不适用）；CHANGELOG 存量条目为早期扁平式，新增条目按分组式书写；提供 WebUI 转发面板（`views/forward_panel/`，`metadata.yaml` 的 `views` + `.astrbot-plugin/i18n` 标题）。
 
 **多会话并行**：改 `CHANGELOG.md` / `README.md` 这类共享文件前必须先读取当前内容，只做定位式追加，**严禁整文件覆盖**（会盖掉他人条目）。完整协议见 [`agent-docs/changelog.md`](agent-docs/changelog.md) 的「多会话并行开发」节——**该文件缺失时本句只是残缺提醒，协议本身失效**（上表任一文件缺失同理，`agent-docs/` 须整个带走）。
 

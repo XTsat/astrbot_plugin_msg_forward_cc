@@ -205,3 +205,22 @@ _DIGEST_SAVE_MIN_INTERVAL = 2.0
 _DIGEST_RETRY_MAX = 3
 
 _DIGEST_RETRY_DELAY = 300.0
+
+
+# ----- WebUI 转发面板：转发记录追踪 -----
+
+# 内存里的最近转发记录条数上限（环形缓冲，超出丢弃最旧的记录）
+_TRACK_MAX_RECORDS = 500
+
+# 单条记录摘要（消息内容预览）的最大字符数
+_TRACK_SUMMARY_LIMIT = 80
+
+# 转发记录接口一次最多返回的条数
+_PANEL_RECORDS_MAX = 200
+
+# 队列 / 汇总池待发条目的预览上限（每条消息都要提取摘要，别一次拼太多）
+_PANEL_PENDING_PREVIEW = 200
+
+# 转发面板解析 UMO 群名称（AstrBot 会话别名）的缓存时长（秒）：别名表变化不快，
+# 4 秒轮询每次都查库没有必要
+_PANEL_UMO_ALIAS_TTL = 30.0

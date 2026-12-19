@@ -123,3 +123,4 @@ README 正文严格按以下 4 大板块组织，但不强制使用 `##` 标题�
 
 - 「快速上手」小节写的是**建规则的使用步骤**（`/mf add` + `/mf bind`，或 `/mf bindraw` 直接建），不是部署步骤，两者不要混。
 - 完整命令表必须与 [`behavior.md`](behavior.md) 的命令表、`/mf help` 树保持一致。
+- WebUI 转发面板（`views/forward_panel/`）的用户可见入口写在「一、功能介绍」的条目与「WebUI 转发面板」小节；面板新增 / 改名的标签页或操作要同步这两处，页面实现约束见 [`views.md`](views.md)。

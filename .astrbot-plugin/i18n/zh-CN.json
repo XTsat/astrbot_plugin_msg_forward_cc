@@ -1,0 +1,8 @@
+{
+  "views": {
+    "forward_panel": {
+      "title": "转发面板",
+      "description": "查看转发记录，管理转发规则、发送队列与定时汇总池"
+    }
+  }
+}

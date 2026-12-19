@@ -9,6 +9,7 @@ from .chain import _at_passthrough_platforms, _sanitize_at_chain_for_target, _sa
 from .forward import _chain_has_media, _expand_forward_components, _is_single_forward_chain, _native_forward_message_id
 from .content import _content_types_for, _digest_chain_for_types, _digest_types_for, _filter_chain_by_types, _should_attach_header
 from .queue import _is_send_timeout, _send_with_timeout_retry
+from .tracker import _chain_summary, _track_forward
 from ..utils.media import _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_queue
 
 
@@ -263,6 +264,12 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     if header_ok and await self._send_native_forward(event, target):
                         if cooldown_sec > 0:
                             self._cooldowns[cd_key] = time.time() + cooldown_sec
+                        _track_forward(
+                            self, status="sent", via="native",
+                            summary=_chain_summary(sanitized_chain),
+                            source=source_umo, target=target, rule_label=f"#{rid}",
+                            rule_name=str(rule.get("remark") or "").strip(),
+                        )
                         continue
                     # 原生转发失败（或来源头没发出去）→ 落到下面的重建链路。
                     # 卡片是否还原由 forward_card_auto_rebuild 统一决定，
@@ -375,6 +382,8 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         base_chain, header_solo, await _has_media(),
                         use_proxy, proxy_url,
                         rule_key=rule_key, rule_label=f"#{rid}",
+                        rule_name=str(rule.get("remark") or "").strip(),
+                        source_umo=source_umo,
                         native_forward=queue_native_info,
                         card_rebuilt_chain=card_rebuilt,
                         arrived_at=arrived_at,
@@ -390,8 +399,21 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     # 转发成功后设置冷却（现取时间：展开/下载可能已花掉几十秒）
                     if cooldown_sec > 0:
                         self._cooldowns[cd_key] = time.time() + cooldown_sec
+                    _track_forward(
+                        self, status="sent", via="direct",
+                        summary=_chain_summary(new_chain),
+                        source=source_umo, target=target, rule_label=f"#{rid}",
+                        rule_name=str(rule.get("remark") or "").strip(),
+                    )
                 except ValueError as e:
                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，转发失败: {e}")
+                    _track_forward(
+                        self, status="failed", via="direct",
+                        summary=_chain_summary(new_chain),
+                        source=source_umo, target=target, rule_label=f"#{rid}",
+                        rule_name=str(rule.get("remark") or "").strip(),
+                        detail=f"不合法的 session 字符串: {e}",
+                    )
                 except Exception as e:
                     # 协议端调用超时（NapCat sendMsg 等）属瞬时故障：短延迟后原链重发，
                     # 比立刻重下载媒体更有效（重下载只会延长耗时、加重超时）
@@ -405,6 +427,12 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             if cooldown_sec > 0:
                                 self._cooldowns[cd_key] = time.time() + cooldown_sec
                             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发超时（{first_err}），延迟后重试成功")
+                            _track_forward(
+                                self, status="sent", via="direct",
+                                summary=_chain_summary(new_chain),
+                                source=source_umo, target=target, rule_label=f"#{rid}",
+                                rule_name=str(rule.get("remark") or "").strip(),
+                            )
                     if not sent_ok:
                         # 第一层降级：AstrBot 核心重新本地化所有媒体。
                         # 必须以 `base_chain`（已做 At 策略与跨平台降级）为底，
@@ -424,6 +452,12 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发首次失败（{e}），已重新本地化媒体后重试成功")
                             if cooldown_sec > 0:
                                 self._cooldowns[cd_key] = time.time() + cooldown_sec
+                            _track_forward(
+                                self, status="sent", via="direct",
+                                summary=_chain_summary(fallback_out),
+                                source=source_umo, target=target, rule_label=f"#{rid}",
+                                rule_name=str(rule.get("remark") or "").strip(),
+                            )
                         except Exception as e2:
                             # 第二层降级：远程 URL 媒体
                             if await _has_media():
@@ -434,10 +468,30 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                     logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 转发二次降级，已通过远程 URL 本地化后重试成功")
                                     if cooldown_sec > 0:
                                         self._cooldowns[cd_key] = time.time() + cooldown_sec
+                                    _track_forward(
+                                        self, status="sent", via="direct",
+                                        summary=_chain_summary(fb_chain),
+                                        source=source_umo, target=target, rule_label=f"#{rid}",
+                                        rule_name=str(rule.get("remark") or "").strip(),
+                                    )
                                 except Exception as e3:
                                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败（本地化重试后仍失败）: {e3}")
+                                    _track_forward(
+                                        self, status="failed", via="direct",
+                                        summary=_chain_summary(new_chain),
+                                        source=source_umo, target=target, rule_label=f"#{rid}",
+                                        rule_name=str(rule.get("remark") or "").strip(),
+                                        detail=f"发送失败: {e3}",
+                                    )
                             else:
                                 logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败: {e2}")
+                                _track_forward(
+                                    self, status="failed", via="direct",
+                                    summary=_chain_summary(new_chain),
+                                    source=source_umo, target=target, rule_label=f"#{rid}",
+                                    rule_name=str(rule.get("remark") or "").strip(),
+                                    detail=f"发送失败: {e2}",
+                                )
 
     except Exception as e:
         logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发逻辑异常: {e}")

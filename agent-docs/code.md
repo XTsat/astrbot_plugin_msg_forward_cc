@@ -208,15 +208,15 @@ settings = {k: self.config.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
 
 ### WebUI 视图（`views/`）
 
-本项目**不提供** WebUI 可视化视图（无 `views/`、`pages/` 目录）：只是让用户填几个配置项时用 `_conf_schema.json` 就够了，不为好看写页面。
-
-若未来确实需要视图（表单复杂、需要状态面板 / 日志 / 文件上传下载 / SSE 实时流 / 图表），按上游模板 4.10 执行，关键约束：
-- 目录 `views/<view>/index.html` 是唯一入口，不新建 `pages/`（旧兼容别名）；新增 / 删除视图后需重载插件
-- 前端零构建（原生 ES module + 自己的 CSS），通信只走 `window.AstrBotPluginView` bridge，**禁止裸 `fetch` / `new EventSource`**（沙箱 iframe 拿不到 Dashboard 会话，必然 401）；拿不到 bridge 要有中文兜底提示
-- 后端用 `context.register_web_api(f"/{PLUGIN_NAME}/<action>", ...)`，路由带插件名前缀、视图侧 endpoint 不带；服务端自己校验入参并限制上传大小
-- 沙箱没有 `allow-same-origin` / `allow-popups`：不能用 `localStorage` / `cookie` / `window.open` / `target="_blank"`
-- 标题 / 描述写 `.astrbot-plugin/i18n/<locale>.json` 的 `views.<view_name>.*`
-- 实现前先通读上游 4.10 全文（bridge 就绪时机、沙箱限制、自检清单）
+本项目提供 `views/forward_panel/`（WebUI 转发面板），后端接口与操作分发放 `core/panel.py`，页面约束全文见 [`views.md`](views.md)。关键约束：
+- 目录 `views/<view>/index.html` 是唯一入口，不新建 `pages/`（旧兼容别名）；新增 / 删除视图或改路由后需重载插件，只改静态资源刷新视图即可
+- 前端零构建（原生 ES module + 自己的 CSS），通信只走 `window.AstrBotPluginView ?? window.AstrBotPluginPage` bridge，**禁止裸 `fetch` / `new EventSource`**（沙箱 iframe 拿不到 Dashboard 会话，必然 401）；拿不到 bridge 要短轮询等待并抛中文兜底提示；初始化先 `await bridge.ready()`
+- 后端用 `context.register_web_api(f"/{PLUGIN_NAME}/<action>", ...)`，路由带插件名前缀、视图侧 endpoint 不带；处理器内惰性 import `astrbot.api.web`，旧版 AstrBot 没有 `register_web_api` 时用 `getattr` 判空、记日志后跳过，不能让插件加载失败
+- 服务端自己校验入参（编号范围、UMO 形态、备注长度、动作白名单），视图数据一律不可信；写配置后调用 `save_config()`
+- 沙箱没有 `allow-same-origin` / `allow-popups` / `allow-modals`：不能用 `localStorage` / `cookie` / `window.open` / `target="_blank"`，也不能用 `window.confirm` / `prompt`（确认与输入用页面自建弹窗）
+- 外部字符串进 DOM 前一律 `escapeHtml`；轮询时用请求序号丢弃过期响应（连续输入搜索的场景）
+- 结构色跟宿主 `--astrbot-color-*`，功能状态色定在 `--view-*` 并给 `[data-theme="dark"]` 一套；标题 / 描述写 `metadata.yaml` 的 `views` 与 `.astrbot-plugin/i18n/<locale>.json` 的 `views.<view_name>.*`
+- 实现前先通读 [`views.md`](views.md) 全文（bridge 就绪时机、沙箱限制、自检清单）
 
 ### 技术栈（本项目口径）
 

@@ -50,6 +50,7 @@ from ..utils.jsonio import load_json, save_json
 from ..utils.media import _prepare_chain_for_media_urls, _prepare_chain_for_queue
 from .forward import _ForwardNodes
 from .serialize import _deserialize_chain, _serialize_chain
+from .tracker import _chain_summary, _track_forward, _track_mark
 
 
 def _digest_pool_key(rule_key: str, target: str) -> str:
@@ -204,6 +205,11 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总池已满（总上限 {global_max} 条），"
             f"本条消息被丢弃 → {target}。请调大 queue_max_size 或缩短汇总间隔。"
         )
+        _track_forward(
+            self, status="failed", via="digest", summary=_chain_summary(chain),
+            source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+            detail="定时汇总池已满（总上限），消息被丢弃",
+        )
         return False
     key = _digest_pool_key(rule_key, target)
     pool = pools.get(key)
@@ -234,6 +240,11 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             f"❌ [astrbot_plugin_msg_forward_cc] 定时汇总池单池已达上限"
             f"（{_DIGEST_MAX_POOL_ITEMS} 条），本条消息被丢弃 → {target}。请缩短汇总间隔。"
         )
+        _track_forward(
+            self, status="failed", via="digest", summary=_chain_summary(chain),
+            source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+            detail="该汇总池已满，消息被丢弃",
+        )
         return False
     now = time.time()
     minutes = max(int(interval_minutes or 0), 1)
@@ -244,8 +255,9 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             self._digest_next_daily_ts(daily_at, now)
             if daily_at else now + minutes * 60
         )
+    uid = secrets.token_hex(8)
     items.append({
-        "uid": secrets.token_hex(8),
+        "uid": uid,
         "ts": now,
         # 同一条源消息发往多个目标时共享同一个 id（由事件层生成），
         # 规则目标变更校对时据此识别副本、避免同一内容重复进池
@@ -261,6 +273,11 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
         "use_proxy": bool(use_proxy),
         "proxy_url": proxy_url,
     })
+    _track_forward(
+        self, status="pooled", via="digest", summary=_chain_summary(chain),
+        source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+        key=f"d:{uid}",
+    )
     _digest_save(self)
     _digest_wake_event(self).set()
     return True
@@ -456,6 +473,12 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
             candidates = [r for r in rules if target in r[1]]
         if not candidates:
             dropped_total += len(items)
+            for it in items:
+                if it.get("uid"):
+                    _track_mark(
+                        self, f"d:{it['uid']}", status="failed",
+                        detail="所属规则已删除，待汇总消息被丢弃",
+                    )
             logger.warning(
                 f"⚠️ [astrbot_plugin_msg_forward_cc] 汇总池所属规则已不存在"
                 f"（{old_key or '?'} → {target or '?'}），丢弃其 {len(items)} 条待汇总消息"
@@ -471,6 +494,12 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
         new_key, new_targets, new_label, new_rule = best
         if not new_targets:
             dropped_total += len(items)
+            for it in items:
+                if it.get("uid"):
+                    _track_mark(
+                        self, f"d:{it['uid']}", status="failed",
+                        detail="规则已没有目标会话，待汇总消息被丢弃",
+                    )
             logger.warning(
                 f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 {new_label} 已没有目标会话，"
                 f"丢弃其旧汇总池的 {len(items)} 条待汇总消息（{target or '?'}）"
@@ -605,10 +634,71 @@ def _digest_clear(self) -> int:
         cleared = self._digest_cleared = set()
     if isinstance(inflight, set):
         cleared.update(inflight)
+    for pool in pools.values():
+        if not isinstance(pool, dict):
+            continue
+        for it in pool.get("items") or ():
+            if isinstance(it, dict) and it.get("uid"):
+                _track_mark(
+                    self, f"d:{it['uid']}", status="failed",
+                    detail="汇总池已清空，消息被丢弃",
+                )
     pools.clear()
     _digest_save(self, force=True)
     _digest_wake_event(self).set()
     return n
+
+
+def _digest_pool_for_edit(self, pool_key: str) -> dict | None:
+    """取一个可编辑的汇总池（不存在返回 None，正在发送中抛 ValueError）。"""
+    pool = _digest_pools(self).get(pool_key)
+    if not isinstance(pool, dict):
+        return None
+    inflight = getattr(self, "_digest_inflight", None)
+    if isinstance(inflight, set) and pool_key in inflight:
+        raise ValueError("该汇总池正在发送中，请稍后再试")
+    return pool
+
+
+def _digest_pool_item_delete(self, pool_key: str, uid: str) -> bool:
+    """从汇总池删除一条待发消息（面板操作）；池空了连池一起去掉。"""
+    pools = _digest_pools(self)
+    pool = _digest_pool_for_edit(self, pool_key)
+    if pool is None:
+        return False
+    items = pool.get("items") or []
+    for idx, it in enumerate(items):
+        if isinstance(it, dict) and str(it.get("uid") or "") == uid:
+            items.pop(idx)
+            if not items:
+                pools.pop(pool_key, None)
+            _digest_save(self, force=True)
+            _track_mark(self, f"d:{uid}", status="failed", detail="从面板删除，未发送")
+            return True
+    return False
+
+
+def _digest_pool_item_reorder(self, pool_key: str, order: list[str]) -> bool:
+    """按拖动后的顺序重排某个汇总池里的待发消息。
+
+    `order` 必须是该池当前条目 uid 的完整排列。`_digest_flush` 会按条目 `ts`
+    排序发送，所以这里把原有时间戳按新顺序重新分配（时间戳只用于排序，不展示），
+    从而让拖动后的顺序在真正发送时保持。"""
+    pool = _digest_pool_for_edit(self, pool_key)
+    if pool is None:
+        return False
+    items = [it for it in (pool.get("items") or ()) if isinstance(it, dict)]
+    uids = [str(it.get("uid") or "") for it in items]
+    if sorted(order) != sorted(uids):
+        raise ValueError("顺序与汇总池内消息不匹配，请刷新后重试")
+    by_uid = {str(it.get("uid") or ""): it for it in items}
+    new_items = [by_uid[uid] for uid in order]
+    timestamps = sorted(float(it.get("ts") or 0.0) for it in new_items)
+    for it, ts in zip(new_items, timestamps):
+        it["ts"] = ts
+    pool["items"] = new_items
+    _digest_save(self, force=True)
+    return True
 
 
 def _digest_pool_lines(self) -> list:
@@ -993,6 +1083,21 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
             self, target, [record],
             note=f"定时汇总（{len(chunk)} 条合并记录）",
         )
+        pool_label = str(pool.get("rule_label") or "")
+        pool_name = str(pool.get("rule_name") or "")
+        for it in chunk:
+            item_uid = str(it.get("uid") or "")
+            _track_forward(
+                self, key=f"d:{item_uid}" if item_uid else "",
+                status="sent" if ok else "failed", via="digest",
+                summary=_chain_summary(it.get("chain") or []),
+                source=str(it.get("source_umo") or ""), target=target,
+                rule_label=pool_label, rule_name=pool_name,
+                detail=(
+                    f"随定时汇总记录发出（本批 {len(chunk)} 条）"
+                    if ok else "合并记录发送失败（保留在池中重试）"
+                ),
+            )
         if not ok:
             break
         sent.update(it.get("uid") for it in chunk)
@@ -1026,6 +1131,16 @@ async def _digest_send_individually(self, pool: dict, items: list, *,
             sent.add(it.get("uid"))
             continue
         ok = await _digest_send_chain(self, target, chain, note=note)
+        item_uid = str(it.get("uid") or "")
+        _track_forward(
+            self, key=f"d:{item_uid}" if item_uid else "",
+            status="sent" if ok else "failed", via="digest",
+            summary=_chain_summary(it.get("chain") or []),
+            source=str(it.get("source_umo") or ""), target=target,
+            rule_label=str(pool.get("rule_label") or ""),
+            rule_name=str(pool.get("rule_name") or ""),
+            detail="" if ok else "发送失败（保留在池中重试）",
+        )
         if ok:
             sent.add(it.get("uid"))
         # 逐条发送之间让出事件循环，避免一次性灌满协议端

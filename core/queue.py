@@ -14,6 +14,7 @@ from ..domain.constants import (
     _SEND_TIMEOUT_RETRY_DELAY,
 )
 from .serialize import _deserialize_chain, _serialize_chain
+from .tracker import _chain_summary, _rule_label_for_key, _track_forward, _track_mark
 from .forward import _expand_forward_components, _native_forward_message_id, _onebot_bot_of
 from ..utils.media import _get_media_cache_dir, _local_media_path_of, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
 from .chain import _sanitize_at_chain_for_target, _textify_at_chain
@@ -480,6 +481,11 @@ def _clear_queue_now(self) -> tuple[int, int | None]:
         for item in list(getattr(q, "_queue", []) or []):
             if not isinstance(item, dict):
                 continue
+            if item.get("uid"):
+                _track_mark(
+                    self, f"q:{item['uid']}", status="failed",
+                    detail="发送队列已清空，消息被丢弃",
+                )
             _media_files_of_chain(item.get("sanitized_chain") or [], queued_files)
             _media_files_of_chain(item.get("card_rebuilt_chain") or [], queued_files)
             result = item.get("result")
@@ -517,6 +523,7 @@ def _clear_queue_now(self) -> tuple[int, int | None]:
 def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
                   sanitized_chain, header_text: str, has_media: bool,
                   use_proxy: bool, proxy_url, rule_key: str = "", rule_label: str = "",
+                  rule_name: str = "", source_umo: str = "",
                   native_forward: dict | None = None,
                   card_rebuilt_chain: list | None = None,
                   arrived_at: float | None = None, batch: str = ""):
@@ -541,6 +548,12 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             f"❌ [astrbot_plugin_msg_forward_cc] 发送队列已满（总上限 {global_max} 条），本条消息被丢弃 → {target}。"
             f"请调大 queue_max_size 或降低发送频率。"
         )
+        _track_forward(
+            self, status="failed", via="queue",
+            summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain),
+            source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+            detail="发送队列已满（总上限），消息被丢弃",
+        )
         return
     rule_max = self._rule_queue_max_size_for_key(rule_key)
     if rule_max > 0:
@@ -550,6 +563,12 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             logger.error(
                 f"❌ [astrbot_plugin_msg_forward_cc] 规则队列已满{label}（上限 {rule_max} 条，已积压 {used} 条），"
                 f"本条消息被丢弃 → {target}。请调大该规则的 queue_max_size 或降低发送频率。"
+            )
+            _track_forward(
+                self, status="failed", via="queue",
+                summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain),
+                source=source_umo, target=target, rule_label=rule_label,
+                rule_name=rule_name, detail="该规则队列已满，消息被丢弃",
             )
             return
     batch = str(batch or "") if self._queue_batch_targets() else ""
@@ -574,6 +593,11 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             q.last_due = due_at
             q.last_batch = batch
     uid = secrets.token_hex(8)
+    # 规则展示信息：调用方没给备注名时按规则标识反查（队列恢复 / 旧调用方）
+    label, name = rule_label, rule_name
+    if not label:
+        label, fallback_name = _rule_label_for_key(self, rule_key)
+        name = name or fallback_name
     item = {
         "uid": uid,
         "target": target,
@@ -587,6 +611,9 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
         "use_proxy": use_proxy,
         "proxy_url": proxy_url,
         "rule_key": rule_key,
+        "rule_label": label,
+        "rule_name": name,
+        "source_umo": source_umo,
         # 所属批次（同一条源消息的多个目标相同；空=单独成批）
         "batch": batch,
         # 原生转发快路径所需的信息（协议端实例 ID + 源消息 ID）；
@@ -601,6 +628,13 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
     self._queue_wake.set()
     if rule_key:
         self._queue_rule_counts[rule_key] = self._queue_rule_counts.get(rule_key, 0) + 1
+    # 入队即记一条「已入队」：面板据此看到消息在排队，worker 发出后再记「已发送」
+    _track_forward(
+        self, status="queued", via="queue",
+        summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain),
+        source=source_umo, target=target, rule_label=label, rule_name=name,
+        key=f"q:{uid}",
+    )
     # 持久化：入队即写盘（序列化链组件），发送成功后由 worker 按 uid 移除
     try:
         persisted = self._load_persisted_queue()
@@ -614,6 +648,9 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             "use_proxy": use_proxy,
             "proxy_url": proxy_url,
             "rule_key": rule_key,
+            "rule_label": label,
+            "rule_name": name,
+            "source_umo": source_umo,
             "batch": batch,
             "native_forward": native_forward or {},
             "card_rebuilt_chain": _serialize_chain(card_rebuilt_chain)
@@ -691,6 +728,110 @@ def _remove_persisted_item(self, uid: str):
         logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 更新持久化队列失败：{e}")
 
 
+def _queue_find_item(self, uid: str) -> tuple[str, _PacedQueue, int, dict] | None:
+    """按 uid 在队列桶里找待发条目，返回 (rule_key, 队列, 下标, 条目)；找不到返回 None。"""
+    buckets = getattr(self, "_rule_queues", None)
+    if not isinstance(buckets, dict):
+        return None
+    for rule_key, q in list(buckets.items()):
+        items = getattr(q, "_queue", None)
+        if not items:
+            continue
+        for idx, item in enumerate(items):
+            if isinstance(item, dict) and str(item.get("uid") or "") == uid:
+                return str(rule_key), q, idx, item
+    return None
+
+
+def _queue_item_delete(self, uid: str) -> bool:
+    """从发送队列删除一条待发消息（面板操作）；该条已发出/不在队列时返回 False。
+
+    同步清理按规则归集的积压计数与磁盘队列（queue.json），并删掉这条消息自己
+    引用的队列媒体缓存（只删缓存目录内的文件，共享的源文件不会被动）。"""
+    found = _queue_find_item(self, uid)
+    if found is None:
+        return False
+    _rule_key, q, idx, item = found
+    items = getattr(q, "_queue", None)
+    if items is None:
+        return False
+    del items[idx]
+    try:
+        q.task_done()
+    except ValueError:
+        pass
+    self._dec_queue_count(str(item.get("rule_key") or ""))
+    self._remove_persisted_item(uid)
+    files: set[str] = set()
+    _media_files_of_chain(item.get("sanitized_chain") or [], files)
+    _media_files_of_chain(item.get("card_rebuilt_chain") or [], files)
+    result = item.get("result")
+    _media_files_of_chain(getattr(result, "chain", None) or [], files)
+    if files:
+        _remove_media_files(files)
+    self._queue_wake.set()
+    return True
+
+
+def _reorder_persisted_queue(self, bucket_items: list[dict]) -> None:
+    """把磁盘队列里同一桶的条目按新顺序写回（只重排同桶条目，其它桶位置不动）。"""
+    try:
+        persisted = self._load_persisted_queue()
+        if not persisted:
+            return
+        rank = {str(it.get("uid") or ""): idx for idx, it in enumerate(bucket_items)}
+        positions = [
+            pos for pos, it in enumerate(persisted)
+            if isinstance(it, dict) and str(it.get("uid") or "") in rank
+        ]
+        if not positions:
+            return
+        ordered = sorted(
+            (it for it in persisted if isinstance(it, dict) and str(it.get("uid") or "") in rank),
+            key=lambda it: rank[str(it.get("uid") or "")],
+        )
+        for pos, it in zip(positions, ordered):
+            persisted[pos] = it
+        self._save_persisted_queue(persisted)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列重排持久化失败：{e}")
+
+
+def _queue_reorder_bucket(self, rule_key: str, order: list[str]) -> bool:
+    """重排某个规则队列桶里的待发条目（面板拖动排序）。
+
+    `order` 必须是该桶当前待发 uid 的一个完整排列——少了/多了都拒绝，避免面板
+    状态过期时把新来的消息挤掉。per_message 模式下计划时刻跟着条目走，这里把
+    同一组时刻按新顺序重新分配，保证拖动后的顺序在发送时仍然成立。"""
+    buckets = getattr(self, "_rule_queues", None)
+    if not isinstance(buckets, dict):
+        return False
+    q = buckets.get(rule_key)
+    if q is None:
+        return False
+    items = getattr(q, "_queue", None)
+    if not items:
+        return False
+    current = [it for it in items if isinstance(it, dict)]
+    uids = [str(it.get("uid") or "") for it in current]
+    if sorted(order) != sorted(uids):
+        raise ValueError("队列顺序与当前待发消息不匹配，请刷新后重试")
+    by_uid = {str(it.get("uid") or ""): it for it in current}
+    new_items = [by_uid[uid] for uid in order]
+    if self._queue_pacing_mode() == "per_message":
+        dues = sorted(float(it.get("due_at") or 0.0) for it in new_items)
+        for it, due in zip(new_items, dues):
+            it["due_at"] = due
+        if dues:
+            q.last_due = max(dues)
+    extras = [it for it in items if not isinstance(it, dict)]
+    items.clear()
+    items.extend(new_items + extras)
+    _reorder_persisted_queue(self, new_items)
+    self._queue_wake.set()
+    return True
+
+
 def _restore_persisted_queue(self):
     """重启/重载后把磁盘上未发送完的队列条目重新入队。
 
@@ -750,6 +891,9 @@ def _restore_persisted_queue(self):
                 "use_proxy": bool(it.get("use_proxy", False)),
                 "proxy_url": it.get("proxy_url", None),
                 "rule_key": rk,
+                "rule_label": str(it.get("rule_label") or ""),
+                "rule_name": str(it.get("rule_name") or ""),
+                "source_umo": str(it.get("source_umo") or ""),
                 # 恢复批次：同一条源消息的多个目标重启后仍然一起发出
                 "batch": str(it.get("batch") or "") if self._queue_batch_targets() else "",
                 "native_forward": it.get("native_forward") or {},
@@ -1000,6 +1144,22 @@ async def _send_queued_item(self, item: dict):
     result = item["result"]
     uid = item.get("uid", "")
     header_text = item.get("header_text", "") or ""
+    rule_label = str(item.get("rule_label") or "")
+    rule_name = str(item.get("rule_name") or "")
+    if not rule_label:
+        rule_label, fallback_name = _rule_label_for_key(self, str(item.get("rule_key") or ""))
+        rule_name = rule_name or fallback_name
+    source_umo = str(item.get("source_umo") or "")
+    summary = _chain_summary(item.get("sanitized_chain") or getattr(result, "chain", None) or [])
+    track_key = f"q:{uid}" if uid else ""
+
+    def _track(status: str, detail: str = "", via: str = "queue") -> None:
+        _track_forward(
+            self, status=status, via=via, summary=summary, source=source_umo,
+            target=target, rule_label=rule_label, rule_name=rule_name, detail=detail,
+            key=track_key,
+        )
+
     # 原生转发快路径（配置 forward_native_relay）：入队时若记下了协议端实例与源
     # 消息 ID，就先让协议端搬这条记录。记录可能已被撤回或 message_id 已失效，
     # 失败按预期处理——直接落到下面的重建链，不额外告警。
@@ -1017,6 +1177,7 @@ async def _send_queued_item(self, item: dict):
                     f"⚠️ [astrbot_plugin_msg_forward_cc] 队列来源头发送失败（记录已发出）：{e}"
                 )
         self._remove_persisted_item(uid)
+        _track("sent", via="native")
         return
     # 原生失败且因「记录含可还原卡片」回退时换用入队时备好的卡片链
     # （必须在读取 result 之前取，否则首发送仍用旧链）
@@ -1031,8 +1192,10 @@ async def _send_queued_item(self, item: dict):
         outgoing = await _prepare_chain_for_media_urls(result.chain)
         await self.context.send_message(target, MessageEventResult(chain=outgoing))
         self._remove_persisted_item(uid)
+        _track("sent")
     except ValueError as e:
         logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，转发失败: {e}")
+        _track("failed", f"不合法的 session 字符串: {e}")
     except Exception as e:
         # 协议端调用超时（NapCat sendMsg 等）属瞬时故障：短延迟后重发原链
         # （媒体 URL 已实时注册、token 尚在有效期内），避免立刻重下载媒体加重超时
@@ -1044,6 +1207,7 @@ async def _send_queued_item(self, item: dict):
             if sent_ok:
                 self._remove_persisted_item(uid)
                 logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列转发超时（{first_err}），延迟后重试成功")
+                _track("sent")
                 return
         # 第一层降级：AstrBot 核心重新本地化所有媒体（覆盖本地临时路径过期）
         try:
@@ -1058,6 +1222,7 @@ async def _send_queued_item(self, item: dict):
             await self.context.send_message(target, MessageEventResult(chain=fb_chain))
             self._remove_persisted_item(uid)
             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列转发首次失败（{e}），已重新本地化媒体后重试成功")
+            _track("sent")
         except asyncio.TimeoutError:
             logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 队列转发：媒体本地化超时（45s），进入远程 URL 兜底")
             # 第二层降级：远程 URL 媒体
@@ -1074,10 +1239,13 @@ async def _send_queued_item(self, item: dict):
                     await self.context.send_message(target, MessageEventResult(chain=fb_chain))
                     self._remove_persisted_item(uid)
                     logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 队列转发二次降级，已通过远程 URL 本地化后重试成功")
+                    _track("sent")
                 except Exception as e3:
                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列转发失败（本地化重试后仍失败）: {e3}")
+                    _track("failed", f"发送失败: {e3}")
             else:
                 logger.error("❌ [astrbot_plugin_msg_forward_cc] 队列转发失败: 媒体本地化超时且无媒体可兜底")
+                _track("failed", "媒体本地化超时且无媒体可兜底")
         except Exception as e2:
             # 第二层降级：原始兜底，仅处理远程 URL 媒体
             if item.get("has_media"):
@@ -1093,10 +1261,13 @@ async def _send_queued_item(self, item: dict):
                     await self.context.send_message(target, MessageEventResult(chain=fb_chain))
                     self._remove_persisted_item(uid)
                     logger.warning("⚠️ [astrbot_plugin_msg_forward_cc] 队列转发二次降级，已通过远程 URL 本地化后重试成功")
+                    _track("sent")
                 except Exception as e3:
                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列转发失败（本地化重试后仍失败）: {e3}")
+                    _track("failed", f"发送失败: {e3}")
             else:
                 logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列转发失败: {e2}")
+                _track("failed", f"发送失败: {e2}")
 
 
 def _cleanup_old_media(self):

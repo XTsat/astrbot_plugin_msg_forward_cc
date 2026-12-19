@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>转发面板</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="header-inner">
+        <div class="topbar">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7h11l-2.5-2.5" />
+                <path d="M20 17H9l2.5 2.5" />
+                <path d="M15 7l3 3-3 3" />
+                <path d="M9 17l-3-3 3-3" />
+              </svg>
+            </span>
+            <h1 id="panel-title">转发面板</h1>
+            <span class="badge" id="status-pill"><span class="dot"></span><span id="status-text">连接中…</span></span>
+          </div>
+          <span class="spacer"></span>
+          <button class="ghost" id="btn-refresh" type="button">刷新</button>
+        </div>
+        <nav class="tabs" id="tabs" aria-label="面板分区">
+          <button class="on" type="button" data-tab="records">转发记录<span class="tab-count" id="tab-records-count"></span></button>
+          <button type="button" data-tab="graph">节点图</button>
+          <button type="button" data-tab="queue">发送队列<span class="tab-count" id="tab-queue-count"></span></button>
+          <button type="button" data-tab="digest">定时汇总<span class="tab-count" id="tab-digest-count"></span></button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="page" id="page">
+      <section class="stats" id="stats" aria-label="概览"></section>
+
+      <!-- ==================== 转发记录 ==================== -->
+      <section class="pane" data-tab="records" id="panel-records">
+        <div class="toolbar">
+          <div class="chips" id="record-filters" role="group" aria-label="按状态筛选">
+            <button class="chip on" type="button" data-status="all">全部</button>
+            <button class="chip" type="button" data-status="pending">待发送</button>
+            <button class="chip" type="button" data-status="sent">已发送</button>
+            <button class="chip" type="button" data-status="failed">失败</button>
+          </div>
+          <span class="spacer"></span>
+          <input class="input" id="record-search" type="search" placeholder="搜索摘要 / 来源 / 目标 / 规则" aria-label="搜索转发记录" />
+          <button class="ghost danger" id="btn-records-clear" type="button">清空记录</button>
+        </div>
+        <ul class="record-list" id="record-list"></ul>
+        <div class="empty" id="record-empty" hidden>
+          <div class="empty-icon" aria-hidden="true">◌</div>
+          <b>暂无转发记录</b>
+          <span>有消息被转发或进入队列后会在这里实时出现（只保留本次运行最近 500 条事件）</span>
+        </div>
+        <p class="footnote">只保留本次运行最近 500 条事件，重载插件后清空。</p>
+      </section>
+
+      <!-- ==================== 节点图 ==================== -->
+      <section class="pane" data-tab="graph" id="panel-graph" hidden>
+        <div class="toolbar">
+          <button class="primary" id="btn-rule-add" type="button">＋ 新建规则</button>
+          <span class="hint">滚轮缩放、拖动空白平移；拖节点整理位置，拖出口节点到另一来源可改来源；点击节点编辑，空白处收起。</span>
+          <span class="spacer"></span>
+          <span class="badge" id="graph-zoom-label">100%</span>
+          <button id="btn-graph-reset-view" type="button">重置视图</button>
+          <button id="btn-graph-reset" type="button">重置布局</button>
+        </div>
+        <form class="rule-form" id="rule-form" hidden>
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">来源会话（每行一条 UMO）</span>
+              <textarea class="textarea" id="rule-sources" rows="3" placeholder="aiocqhttp:GroupMessage:123456" spellcheck="false"></textarea>
+            </label>
+            <label class="field">
+              <span class="field-label">目标会话（每行一条 UMO）</span>
+              <textarea class="textarea" id="rule-targets" rows="3" placeholder="aiocqhttp:GroupMessage:654321" spellcheck="false"></textarea>
+            </label>
+            <label class="field">
+              <span class="field-label">备注（可选）</span>
+              <input class="input" id="rule-remark" type="text" maxlength="60" placeholder="例如：主群 ↔ 测试群" />
+            </label>
+            <label class="field field-check">
+              <input type="checkbox" id="rule-hide-header" />
+              <span>隐藏来源信息头</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button class="primary" type="submit">创建规则</button>
+            <button id="btn-rule-cancel" type="button">取消</button>
+          </div>
+        </form>
+        <div class="graph-layout" id="graph-layout">
+          <div class="graph-canvas" id="graph-canvas">
+            <div class="graph-viewport" id="graph-viewport">
+              <svg class="graph-edges" id="graph-edges" aria-hidden="true"></svg>
+              <div class="graph-nodes" id="graph-nodes"></div>
+            </div>
+          <aside class="graph-editor" id="graph-editor" hidden>
+            <div class="empty" id="graph-editor-empty">
+              <div class="empty-icon" aria-hidden="true">◉</div>
+              <b>选择一个节点</b>
+              <span>点击规则出口节点可改转发类型 / 内容类型 / 池子；点击来源节点可看它的全部出口</span>
+            </div>
+            <form class="graph-form" id="graph-form" hidden>
+              <div class="graph-form-head">
+                <span class="rule-id" id="graph-rule-id"></span>
+                <span class="item-title" id="graph-rule-title"></span>
+                <div class="item-actions">
+                  <button class="small" type="button" id="graph-move-up" title="与上一条规则交换顺序">↑ 上移</button>
+                  <button class="small" type="button" id="graph-move-down" title="与下一条规则交换顺序">↓ 下移</button>
+                </div>
+              </div>
+              <div class="tag-row" id="graph-rule-info"></div>
+              <div class="form-grid graph-form-grid">
+                <label class="field field-check"><input type="checkbox" id="graph-enabled" /><span>启用规则</span></label>
+                <label class="field field-check"><input type="checkbox" id="graph-hide-header" /><span>隐藏来源信息头</span></label>
+              </div>
+              <label class="field">
+                <span class="field-label">备注</span>
+                <input class="input" id="graph-remark" type="text" maxlength="60" />
+              </label>
+              <label class="field">
+                <span class="field-label">目标会话（每行一条 UMO）</span>
+                <textarea class="textarea" id="graph-targets" rows="2" spellcheck="false"></textarea>
+              </label>
+              <div class="field">
+                <span class="field-label">转发内容类型 <span class="hint" id="graph-content-hint"></span></span>
+                <div class="graph-ct-grid" id="graph-content-types"></div>
+                <label class="field-check"><input type="checkbox" id="graph-content-inherit" /><span>继承全局默认内容类型</span></label>
+              </div>
+              <div class="field">
+                <span class="field-label">转发方式 / 池子</span>
+                <div class="chips" id="graph-mode-chips">
+                  <button class="chip" type="button" data-mode="direct">立即转发</button>
+                  <button class="chip" type="button" data-mode="queue">发送队列</button>
+                  <button class="chip" type="button" data-mode="digest">定时汇总池</button>
+                </div>
+              </div>
+              <div class="graph-mode-fields" id="graph-mode-fields">
+                <label class="field" id="graph-queue-field">
+                  <span class="field-label">发送队列间隔（秒，&gt; 0）</span>
+                  <input class="input" id="graph-queue-interval" type="number" min="1" max="86400" step="1" />
+                </label>
+                <label class="field" id="graph-digest-field">
+                  <span class="field-label">定时汇总周期（分钟，与每日定点二选一）</span>
+                  <input class="input" id="graph-digest-minutes" type="number" min="1" max="1440" step="1" />
+                </label>
+                <label class="field" id="graph-daily-field">
+                  <span class="field-label">每日定点汇总（HH:MM，可选）</span>
+                  <input class="input" id="graph-digest-daily" type="text" placeholder="例如 23:00" />
+                </label>
+                <label class="field field-check" id="graph-also-field">
+                  <input type="checkbox" id="graph-digest-also" /><span>汇总同时照常转发</span>
+                </label>
+              </div>
+              <div class="form-actions">
+                <button class="primary" type="submit">保存节点修改</button>
+                <button type="button" id="graph-duplicate">复制为新规则</button>
+                <button class="ghost danger" type="button" id="graph-delete">删除规则</button>
+                <button type="button" id="graph-editor-cancel">取消选择</button>
+              </div>
+            </form>
+            <div class="graph-source-panel" id="graph-source-panel" hidden>
+              <h3 class="modal-title">来源节点</h3>
+              <div class="graph-source-umos" id="graph-source-umos"></div>
+              <p class="hint" id="graph-source-hint"></p>
+              <ul class="graph-source-rules" id="graph-source-rules"></ul>
+              <div class="form-actions">
+                <button class="primary" type="button" id="graph-source-new-rule">用此来源新建规则</button>
+              </div>
+            </div>
+          </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 发送队列 ==================== -->
+      <section class="pane" data-tab="queue" id="panel-queue" hidden>
+        <div class="cards" id="queue-status"></div>
+        <div class="toolbar">
+          <button id="btn-queue-toggle" type="button">停用队列</button>
+          <button id="btn-queue-pause" type="button">暂停队列</button>
+          <button id="btn-queue-flush" type="button">立即排空</button>
+          <span class="spacer"></span>
+          <button class="ghost danger" id="btn-queue-clear" type="button">清空积压</button>
+        </div>
+        <h3 class="section-title">待发消息</h3>
+        <ul class="item-list" id="queue-entries"></ul>
+        <div class="empty" id="queue-empty" hidden>
+          <div class="empty-icon" aria-hidden="true">✓</div>
+          <b>发送队列当前没有积压</b>
+          <span>队列间隔 &gt; 0 的规则会把消息先放进这里，按间隔逐条发出</span>
+        </div>
+      </section>
+
+      <!-- ==================== 定时汇总 ==================== -->
+      <section class="pane" data-tab="digest" id="panel-digest" hidden>
+        <div class="cards" id="digest-status"></div>
+        <div class="toolbar">
+          <button id="btn-digest-toggle" type="button">停用汇总</button>
+          <button id="btn-digest-flush" type="button">全部立即发送</button>
+          <span class="spacer"></span>
+          <button class="ghost danger" id="btn-digest-clear" type="button">清空汇总池</button>
+        </div>
+        <h3 class="section-title">汇总池</h3>
+        <ul class="item-list" id="digest-pools"></ul>
+        <div class="empty" id="digest-empty" hidden>
+          <div class="empty-icon" aria-hidden="true">◷</div>
+          <b>暂无汇总池</b>
+          <span>规则设置汇总周期或每日定点后，消息会先攒在这里，到点合并成一条聊天记录</span>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" aria-live="polite"></div>
+
+    <!-- 自定义确认 / 输入弹窗：沙箱 iframe 没有 allow-modals，不能用 window.confirm / prompt -->
+    <div class="modal" id="modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h3 class="modal-title" id="modal-title"></h3>
+        <p class="modal-desc" id="modal-desc"></p>
+        <input class="input" id="modal-input" type="text" hidden />
+        <div class="modal-actions">
+          <button id="modal-cancel" type="button">取消</button>
+          <button class="primary" id="modal-ok" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

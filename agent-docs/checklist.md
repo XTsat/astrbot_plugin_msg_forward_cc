@@ -53,7 +53,7 @@
 - [ ] 标签：`metadata.yaml` 的 `tags` 是全量关键词且**一个标签一个概念**（复合词已拆开，未因 README 只显示重点而删减）；README 头部只列插件真正的重点功能（数量不限，可为 `tags` 的变体，但不虚构能力）
 - [ ] README 安装：未新增分步「快速开始 / 安装」；版本与协议端仅在确有明确限制时才写，最低版本能明确时写进 `metadata.yaml` 的 `astrbot_version`
 - [ ] 许可证：本项目按 AGPL 派生关系保留 `LICENSE` 与 README 许可证说明（上游「许可证按需、README 不写许可证」不适用），且不新增其它许可证声明
-- [ ] 视图（改动或新增 `views/` 时，本项目当前无视图）：通信只走 bridge、脚本是外部 `type="module"`、拿 bridge 有兜底、未用 `localStorage` 与 `target="_blank"`、上传自限大小、标题已进 i18n 的 `views.<name>`
+- [ ] 视图（改动或新增 `views/` 时，本项目已有 `views/forward_panel/`）：通信只走 bridge、脚本是外部 `type="module"`、拿 bridge 有兜底、未用 `localStorage` / `window.confirm` / `target="_blank"`、外部文本已转义、标题已进 `metadata.yaml` 的 `views` 与 i18n 的 `views.<name>`
 - [ ] 版本号：日常任务不递增版本号；仅发版任务改 `metadata.yaml` 的 `version`（与 CHANGELOG 新版本段、`git tag` 一致）
 - [ ] 配置：新增配置项已按扁平 `{key: {...}}` 格式写进 `_conf_schema.json`（含 `description` / `default` / `options` + `labels`），代码中同步读写并调用 `save_config()`，README 配置表已同步；`hint` 只留填对值必须知道的部分，原理与依据已删
 - [ ] 命令：新增/修改命令已同步本次 `mf help` 树与本文件 6.2 命令表
@@ -65,7 +65,7 @@
 
 ### 按需检查（只在改动涉及该区域时才看）
 
-- [ ] 改了 `views/`：通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底、不用 `localStorage` / `target="_blank"`、上传自限大小、视图标题进 i18n（细则见 `docs/views.md`）
+- [ ] 改了 `views/`：通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底、不用 `localStorage` / `target="_blank"`、上传自限大小、视图标题已进 `metadata.yaml` 的 `views` 与 i18n（细则见 [`views.md`](views.md)）
 - [ ] 发版：只改 `metadata.yaml` 的 `version`（与 CHANGELOG 版本段、`git tag` 一致），并同步 `@register`（本项目无）、README 徽章、i18n
 - [ ] 新建项目：未自行创建 `LICENSE`、README 无许可证章节（本项目按 AGPL 派生关系属既定偏差，见 2.1，不按这条改）
 - [ ] 改了 `metadata.yaml`：`tags` 全量且一标签一概念；README 头部只列重点
@@ -73,4 +73,3 @@
 - [ ] 改了 README：头部首行 `<img src="logo.png" alt="插件名" width="160" />`（中英两版都有、`alt` 已填）；配置 > 4 项时按类别分组、单类 ≥ 4 项折叠；未写分步安装
 - [ ] 改了 CHANGELOG 折叠：`[Unreleased]` 与最近 3 段展开，第 4 段起各自 `<details>`；含 `⚠️ 破坏性变更` 的版本段永不折叠（细则见 `docs/changelog-format.md`）
 - [ ] 首次进入项目：§1 的项目特定内容已回填，无残留占位
-

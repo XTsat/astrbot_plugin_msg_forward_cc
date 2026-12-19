@@ -25,8 +25,21 @@
 | `core/rules.py` | 规则增删改查与展示 |
 | `core/forward_flow.py` | 原生转发、目标平台降级、群成员名册、@ 反查、顺序锁 |
 | `core/event_flow.py` | `_forward_event` 主流程（逐规则 / 逐目标） |
+| `core/tracker.py` | 转发记录追踪：内存环形缓冲（最近 500 条）、消息链摘要、按状态 / 关键词筛选 |
+| `core/panel.py` | WebUI 转发面板后端：状态汇总（规则 / 队列 / 汇总池 / 统计）、转发记录查询、操作白名单分发、`register_web_api` 路由注册 |
 
-`main.py` 保留：`MsgForward.__init__` / `initialize` / `terminate`、`/mf` 指令方法与 `@filter.event_message_type` 事件监听；其余方法体已下沉，类内只剩一行委托。
+`main.py` 保留：`MsgForward.__init__` / `initialize` / `terminate`、`/mf` 指令方法、`@filter.event_message_type` 事件监听与 `api_panel_state` / `api_panel_records` / `api_panel_action` 三个 Web API 委托；其余方法体已下沉，类内只剩一行委托。
+
+## WebUI 转发面板（core/panel.py + core/tracker.py）
+
+- 路由：`GET /astrbot_plugin_msg_forward_cc/panel/state`（统计 + 规则 + 发送队列 + 汇总池）、`GET .../panel/records`（`limit` ≤ 200 / `status` / `keyword`）、`POST .../panel/action`（动作白名单）；`_register_view_apis` 用 `context.register_web_api` 注册，旧版没有该能力时只记警告并跳过（插件其余功能照常）。
+- 状态：规则行与 `/mf list` 同编号，含启用 / 隐藏来源头 / 冷却 / 队列间隔与上限 / 积压 / 汇总周期与类型 / 内容类型 / @ 反查 / 用户名单；队列附配置标签与待发条目摘要（只读窥视 `_rule_queues` 桶内队列，不取走条目）；汇总池附条数、`due_at`、计划、来源与最近几条预览。
+- UMO 解析：`_parse_umo` 拆平台 / 消息类型 / 会话 ID，`_umo_info_map`（带 `_PANEL_UMO_ALIAS_TTL` 30s 缓存）用 `context.get_db().get_umo_aliases()` 取 AstrBot 会话别名（`auto_name` / `user_alias`），再叠加配置 `platform_names` 的友好平台名；state 与 records 响应都附 `umo_info` 字典，前端渲染成会话块；旧版没有 `get_umo_aliases` 时降级为只显示会话 ID。
+- 动作：`rule_add` / `rule_toggle` / `rule_hide_header` / `rule_remark` / `rule_delete` / `rule_duplicate` / `rule_reorder` / `rule_set_source` / `rule_quick_update` / `queue_toggle` / `queue_pause` / `queue_resume` / `queue_clear` / `queue_flush` / `queue_item_delete` / `queue_item_reorder` / `digest_toggle` / `digest_flush` / `digest_flush_pool` / `digest_clear` / `digest_item_delete` / `digest_item_reorder` / `records_clear`；参数逐项校验（编号范围、UMO 形态、备注长度、内容类型键、排序必须是当前条目的完整排列），`PanelActionError` 以 400 返回；`queue_flush` 由面板自己的确认弹窗把关（不走 `/mf queue flush` 的 60 秒二次确认）。
+- 节点图：前端按规则 `sources` 的集合分组（同组规则共用一个来源节点，右侧每条规则一个出口节点，SVG 贝塞尔连线），节点位置只保存在前端内存（`state.graphPositions`），重载即恢复自动布局；状态里的 `content_types`（键 + 中文名）与 `default_content_types_keys` 供节点编辑器渲染内容类型多选，规则行的 `forward_mode`（direct / queue / digest）、`content_types_keys`、`content_types_custom` 是编辑器的初始值。`rule_quick_update` 仅改传入的字段：`content_types` 传 `"inherit"` / 空数组即清除规则级覆盖，`mode=direct|queue|digest` 会显式写 0 关闭另一类限流（避免继承全局默认值），`targets` 变更后会调用 `_digest_reconcile_pools` 校对旧汇总池。`rule_set_source` 改 `source_umo` 后同样校对汇总池。
+- 拖动排序与逐条编辑：`rule_reorder` 按 1-based 编号的完整排列重排 `config["rules"]`（同步刷新汇总池里的 `rule_label` 快照）；`queue_item_delete` / `queue_item_reorder` 直接操作 `_rule_queues` 桶内条目（删条目同时递减 `_queue_rule_counts`、写回 `queue.json`、清理该条队列媒体缓存；重排时 `per_message` 按新顺序重新分配同一组 `due_at` 并重写磁盘队列顺序）；`digest_item_delete` / `digest_item_reorder` 操作汇总池 `items`（池空时移除池；重排按新顺序重新分配同一组 `ts`，使 `_digest_flush` 的 `ts` 排序保持拖动顺序）；正在发送中的汇总池拒绝编辑。
+- 转发记录（`_track_forward`，`self._forward_track` 懒创建）：追加式事件——`queued`（入队）/ `pooled`（入汇总池）/ `sent`（已发送）/ `failed`（失败），带 `via`（`direct` / `native` / `queue` / `digest`）、规则编号与备注、来源 → 目标、消息链摘要与失败原因；仅内存、环形缓冲 500 条，重载清空，不落盘也不加锁。
+- 埋点位置：`event_flow`（立即发送成功 / 失败 / 超时重试 / 两级兜底、原生转发、入队与汇总池失败）、`queue._enqueue_send`（入队成功 / 队列已满丢弃）、`queue._send_queued_item`（队列发送成功 / 各层失败 / 原生成功）、`digest._digest_enqueue` 与 `digest._digest_send_merged` / `_digest_send_individually`（入池、合并发送、逐条发送与失败）。
 
 ## 指令识别（唤醒词 / 指令消息，模块级）
 

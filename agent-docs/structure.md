@@ -88,12 +88,14 @@ AstrBot 插件有两种主流架构风格，**新建项目时二选一，全程�
 | `domain/` | ✅ | 数据定义层：`constants.py`（MIME 映射、内容类型、合并转发上限、平台集合等常量与正则） |
 | `utils/` | ✅ | 通用工具层：`jsonio.py`（读写 JSON / 绑定码）、`media.py`（下载 / 重建 / 本地化 / 文件服务 URL） |
 | `core/` | ✅ | 核心业务层：见下方「本项目分层落点」 |
+| `views/` | ✅ | WebUI 视图：`forward_panel/`（转发面板，原生 JS + bridge，见 [`views.md`](views.md)） |
+| `.astrbot-plugin/` | ✅ | 插件 i18n：`i18n/{zh-CN,en-US}.json`（`views.forward_panel.title` / `description`） |
 | `tests/` | ✅ | pytest 回归用例（合并转发、原生转发、队列节奏与媒体本地化） |
 
 > 无 `requirements.txt`：全部依赖已由 AstrBot 运行时自带或按需惰性 import。
 > 插件目录位于 AstrBot 4.x 的 `data/plugins/`（`addons/` 是 3.x 旧路径，已废弃）。
 > `_conf_schema.json` 是扁平 `{key: {type, description, default, ...}}` 字典，没有 `fields` 数组之类的自造外壳。
-> 本项目不使用 `views/`（WebUI 可视化视图）、`pages/`（旧兼容目录）与 `.astrbot-plugin/`（i18n）目录——全部交互走聊天指令 + 配置表单。
+> 本项目使用 `views/forward_panel/`（WebUI 转发面板）与 `.astrbot-plugin/i18n/`（视图标题多语言）；不使用旧的 `pages/` 兼容目录。面板的接口、页面约束见 [`views.md`](views.md)，`metadata.yaml` 的 `views` 声明与 `astrbot_version` 下限见 [`metadata.md`](metadata.md)。
 > ⚠️ **有意偏差（许可证）**：上游模板要求「许可证按需创建、README 不放许可证章节」。本项目派生自 AstrBot（AGPL）与 `astrbot_plugin_msg_transfer`，**必须**保留 AGPL-3.0：`LICENSE` 文件与 README 的许可证说明都是必需的，不按上游删除。
 
 ### 架构风格：分层多文件
@@ -121,7 +123,12 @@ astrbot_plugin_msg_forward_cc/
 │   ├── config.py            # 配置读取与旧配置迁移
 │   ├── rules.py             # 规则增删改查与展示
 │   ├── forward_flow.py      # 原生转发、目标平台降级、群成员名册、@ 反查、顺序锁
-│   └── event_flow.py        # _forward_event：逐规则 / 逐目标的主流程
+│   ├── event_flow.py        # _forward_event：逐规则 / 逐目标的主流程
+│   ├── tracker.py           # 转发记录追踪（内存环形缓冲、消息链摘要）
+│   └── panel.py             # WebUI 转发面板后端：状态汇总、记录查询、操作分发、路由注册
+├── views/
+│   └── forward_panel/       # 转发面板：index.html / app.js / style.css（零构建）
+├── .astrbot-plugin/i18n/    # 视图标题多语言：zh-CN.json / en-US.json
 └── tests/                   # conftest 以包形式导入（见下）
 ```
 
@@ -131,6 +138,7 @@ astrbot_plugin_msg_forward_cc/
 - 新配置项 → `domain/constants.py`（默认值如有）+ `core/config.py`（读取）+ `_conf_schema.json` + README 配置表。
 - 纯工具（文件读写、文本处理、媒体）→ `utils/`；不得 import `core/` 或 `main`。
 - 业务逻辑（转发、队列、过滤、规则）→ `core/`。
+- WebUI 转发面板：后端接口与操作分发放 `core/panel.py`，转发记录追踪放 `core/tracker.py`；前端只放 `views/forward_panel/`（原生 ES module + bridge，不引入构建工具），确认 / 输入用页面自建弹窗（沙箱没有 `allow-modals`）。
 - 指令方法与事件监听**必须留在 `main.py`**（AstrBot 依赖类体扫描注册）；非指令的辅助方法一律下沉到 `core/`，`main.py` 只留一行委托。
 
 **import 规则**：

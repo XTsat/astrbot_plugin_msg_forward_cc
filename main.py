@@ -20,6 +20,7 @@ from .core import digest as _digest
 from .core import event_flow as _event_flow
 from .core import filters as _filters
 from .core import forward_flow as _forward_flow
+from .core import panel as _panel
 from .core import queue as _queue
 from .core import rules as _rules
 
@@ -99,6 +100,8 @@ class MsgForward(star.Star):
         self._migrate_forward_layers()
         self._migrate_queue_pacing_mode()
         self._migrate_forward_content_type()
+        # 注册 WebUI 转发面板接口（旧版 AstrBot 没有 register_web_api 时自动跳过）
+        _panel._register_view_apis(self)
 
     def _migrate_legacy_umo_lists(self):
         return _config._migrate_legacy_umo_lists(self)
@@ -1709,8 +1712,8 @@ class MsgForward(star.Star):
     async def _queue_flush_guard(self) -> None:
         return await _queue._queue_flush_guard(self)
 
-    def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None, batch: str=''):
-        return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, native_forward, card_rebuilt_chain, arrived_at, batch)
+    def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', rule_name: str='', source_umo: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None, batch: str=''):
+        return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, rule_name, source_umo, native_forward, card_rebuilt_chain, arrived_at, batch)
 
     def _load_persisted_queue(self) -> list:
         return _queue._load_persisted_queue(self)
@@ -2084,6 +2087,17 @@ class MsgForward(star.Star):
         elif merged:
             tail = "其待汇总消息已并入同来源规则的汇总池。"
         return f"已删除规则 #{rid}（{self._rule_name(removed)}）。{tail}"
+
+    # ----- WebUI 转发面板（views/forward_panel）-----
+
+    async def api_panel_state(self) -> object:
+        return await _panel._api_state(self)
+
+    async def api_panel_records(self) -> object:
+        return await _panel._api_records(self)
+
+    async def api_panel_action(self) -> object:
+        return await _panel._api_action(self)
 
     async def terminate(self):
         # 只 cancel 不 await 会留下 "Task was destroyed but it is pending"，
