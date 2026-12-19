@@ -26,10 +26,11 @@
           <button class="ghost" id="btn-refresh" type="button">刷新</button>
         </div>
         <nav class="tabs" id="tabs" aria-label="面板分区">
-          <button class="on" type="button" data-tab="records">转发记录<span class="tab-count" id="tab-records-count"></span></button>
-          <button type="button" data-tab="graph">节点图</button>
+          <button class="on" type="button" data-tab="graph">节点图</button>
+          <button type="button" data-tab="records">转发记录<span class="tab-count" id="tab-records-count"></span></button>
           <button type="button" data-tab="queue">发送队列<span class="tab-count" id="tab-queue-count"></span></button>
           <button type="button" data-tab="digest">定时汇总<span class="tab-count" id="tab-digest-count"></span></button>
+          <button type="button" data-tab="settings">全局设置</button>
         </nav>
       </div>
     </header>
@@ -38,7 +39,7 @@
       <section class="stats" id="stats" aria-label="概览"></section>
 
       <!-- ==================== 转发记录 ==================== -->
-      <section class="pane" data-tab="records" id="panel-records">
+      <section class="pane" data-tab="records" id="panel-records" hidden>
         <div class="toolbar">
           <div class="chips" id="record-filters" role="group" aria-label="按状态筛选">
             <button class="chip on" type="button" data-status="all">全部</button>
@@ -56,17 +57,16 @@
           <b>暂无转发记录</b>
           <span>有消息被转发或进入队列后会在这里实时出现（只保留本次运行最近 500 条事件）</span>
         </div>
-        <p class="footnote">只保留本次运行最近 500 条事件，重载插件后清空。</p>
+        <p class="footnote">最近 500 条记录保存在插件数据目录，重启 / 重载后仍可查看；超过 500 条只丢弃最早的记录，新记录照常写入，「累计已发送 / 失败」是历史累计不受影响。图片 / 语音会尽量内联预览（图片可点击放大），视频点击弹窗播放。</p>
       </section>
 
       <!-- ==================== 节点图 ==================== -->
-      <section class="pane" data-tab="graph" id="panel-graph" hidden>
+      <section class="pane" data-tab="graph" id="panel-graph">
         <div class="toolbar">
           <button class="primary" id="btn-rule-add" type="button">＋ 新建规则</button>
-          <span class="hint">滚轮缩放、拖动空白平移；拖节点整理位置，拖出口节点到另一来源可改来源；点击节点编辑，空白处收起。</span>
+          <span class="hint">滚轮缩放、拖动空白平移、双击空白显示全部节点；拖节点整理位置，拖出口节点到另一来源可改来源；点击节点编辑，空白处收起。</span>
           <span class="spacer"></span>
           <span class="badge" id="graph-zoom-label">100%</span>
-          <button id="btn-graph-reset-view" type="button">重置视图</button>
           <button id="btn-graph-reset" type="button">重置布局</button>
         </div>
         <form class="rule-form" id="rule-form" hidden>
@@ -123,15 +123,44 @@
                 <span class="field-label">备注</span>
                 <input class="input" id="graph-remark" type="text" maxlength="60" />
               </label>
+              <div class="graph-section-title">过滤与名单</div>
+              <div class="form-grid graph-form-grid">
+                <label class="field">
+                  <span class="field-label">消息过滤模式</span>
+                  <select class="select" id="graph-filter-mode">
+                    <option value="inherit">继承全局</option>
+                    <option value="off">不过滤</option>
+                    <option value="blacklist">黑名单</option>
+                    <option value="whitelist">白名单</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label">用户黑白名单模式</span>
+                  <select class="select" id="graph-sender-filter-mode">
+                    <option value="inherit">继承全局</option>
+                    <option value="off">不过滤</option>
+                    <option value="blacklist">黑名单</option>
+                    <option value="whitelist">白名单</option>
+                  </select>
+                </label>
+              </div>
               <label class="field">
-                <span class="field-label">目标会话（每行一条 UMO）</span>
-                <textarea class="textarea" id="graph-targets" rows="2" spellcheck="false"></textarea>
+                <span class="field-label">过滤规则列表 <span class="hint">每行一条，regex: 前缀为正则；留空继承全局</span></span>
+                <textarea class="textarea" id="graph-filter-patterns" rows="2" spellcheck="false"></textarea>
+              </label>
+              <label class="field">
+                <span class="field-label">用户名单 <span class="hint">每行一个 UID（见 /sid）；留空继承全局名单</span></span>
+                <textarea class="textarea" id="graph-sender-filter-list" rows="2" spellcheck="false"></textarea>
               </label>
               <div class="field">
                 <span class="field-label">转发内容类型 <span class="hint" id="graph-content-hint"></span></span>
                 <div class="graph-ct-grid" id="graph-content-types"></div>
                 <label class="field-check"><input type="checkbox" id="graph-content-inherit" /><span>继承全局默认内容类型</span></label>
               </div>
+              <label class="field">
+                <span class="field-label">转发冷却（秒）<span class="hint" id="graph-cooldown-hint"></span></span>
+                <input class="input" id="graph-cooldown" type="number" min="0" max="86400" step="1" placeholder="留空继承全局" />
+              </label>
               <div class="field">
                 <span class="field-label">转发方式 / 池子</span>
                 <div class="chips" id="graph-mode-chips">
@@ -145,6 +174,10 @@
                   <span class="field-label">发送队列间隔（秒，&gt; 0）</span>
                   <input class="input" id="graph-queue-interval" type="number" min="1" max="86400" step="1" />
                 </label>
+                <label class="field" id="graph-queue-max-field">
+                  <span class="field-label">队列长度上限（条，0=不限）</span>
+                  <input class="input" id="graph-queue-max" type="number" min="0" max="100000" step="1" />
+                </label>
                 <label class="field" id="graph-digest-field">
                   <span class="field-label">定时汇总周期（分钟，与每日定点二选一）</span>
                   <input class="input" id="graph-digest-minutes" type="number" min="1" max="1440" step="1" />
@@ -156,12 +189,47 @@
                 <label class="field field-check" id="graph-also-field">
                   <input type="checkbox" id="graph-digest-also" /><span>汇总同时照常转发</span>
                 </label>
+                <label class="field" id="graph-digest-preserve-field">
+                  <span class="field-label">保留原有聊天记录</span>
+                  <select class="select" id="graph-digest-preserve">
+                    <option value="inherit">继承全局</option>
+                    <option value="true">开启（记录单独发）</option>
+                    <option value="false">关闭（记录进汇总）</option>
+                  </select>
+                </label>
+                <div class="field" id="graph-digest-content-field">
+                  <span class="field-label">进汇总池的内容类型 <span class="hint">不选 = 所有转发内容都进池</span></span>
+                  <div class="graph-ct-grid" id="graph-digest-content-types"></div>
+                </div>
               </div>
+              <div class="graph-section-title">媒体与增强</div>
+              <label class="field">
+                <span class="field-label">发送媒体前先下载到本地</span>
+                <select class="select" id="graph-download-media">
+                  <option value="inherit">继承全局</option>
+                  <option value="true">开启</option>
+                  <option value="false">关闭</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">高级 @：按昵称反查 @ 对象</span>
+                <select class="select" id="graph-at-lookup">
+                  <option value="inherit">继承全局</option>
+                  <option value="true">开启</option>
+                  <option value="false">关闭</option>
+                </select>
+              </label>
+              <div class="form-grid graph-form-grid">
+                <label class="field field-check"><input type="checkbox" id="graph-use-proxy" /><span>媒体下载走代理</span></label>
+              </div>
+              <label class="field">
+                <span class="field-label">代理地址 <span class="hint">开代理后留空 = AstrBot 自带代理</span></span>
+                <input class="input" id="graph-proxy-url" type="text" placeholder="http://127.0.0.1:7890 或 socks5://..." />
+              </label>
               <div class="form-actions">
-                <button class="primary" type="submit">保存节点修改</button>
-                <button type="button" id="graph-duplicate">复制为新规则</button>
-                <button class="ghost danger" type="button" id="graph-delete">删除规则</button>
-                <button type="button" id="graph-editor-cancel">取消选择</button>
+                <button class="primary" type="submit">保存</button>
+                <button type="button" id="graph-duplicate">复制</button>
+                <button class="ghost danger" type="button" id="graph-delete">删除</button>
               </div>
             </form>
             <div class="graph-source-panel" id="graph-source-panel" hidden>
@@ -214,9 +282,30 @@
           <span>规则设置汇总周期或每日定点后，消息会先攒在这里，到点合并成一条聊天记录</span>
         </div>
       </section>
+      <!-- ==================== 全局设置 ==================== -->
+      <section class="pane" data-tab="settings" id="panel-settings" hidden>
+        <div class="toolbar">
+          <span class="hint">这些是全局默认 / 总开关；每条规则可在节点编辑面板按规则单独覆盖。</span>
+          <span class="spacer"></span>
+          <button class="primary" id="btn-settings-save" type="button">保存设置</button>
+        </div>
+        <div class="settings-groups" id="settings-groups"></div>
+        <div class="empty" id="settings-empty" hidden>
+          <div class="empty-icon" aria-hidden="true">⚙</div>
+          <b>暂无全局设置</b>
+          <span>刷新页面或查看插件日志</span>
+        </div>
+      </section>
     </main>
 
     <div id="toast" aria-live="polite"></div>
+
+    <div class="media-modal" id="media-modal" hidden>
+      <div class="media-modal-card" role="dialog" aria-modal="true" aria-label="视频播放">
+        <button class="media-modal-close" id="media-modal-close" type="button">关闭</button>
+        <div class="media-modal-body" id="media-modal-body"></div>
+      </div>
+    </div>
 
     <!-- 自定义确认 / 输入弹窗：沙箱 iframe 没有 allow-modals，不能用 window.confirm / prompt -->
     <div class="modal" id="modal" hidden>

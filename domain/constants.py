@@ -215,8 +215,18 @@ _TRACK_MAX_RECORDS = 500
 # 单条记录摘要（消息内容预览）的最大字符数
 _TRACK_SUMMARY_LIMIT = 80
 
-# 转发记录接口一次最多返回的条数
-_PANEL_RECORDS_MAX = 200
+# 转发记录接口一次最多返回的条数（与内存/落盘保留条数一致）
+_PANEL_RECORDS_MAX = 500
+
+# 转发记录落盘的最小间隔（秒）：连续转发时不必每条都写一遍整个记录文件；
+# 超时用 call_later 兜底补写，插件终止时强制落盘
+_TRACK_SAVE_MIN_INTERVAL = 2.0
+
+# 面板媒体预览允许内联（base64 data URL）返回的最大文件体积（字节）
+_PANEL_MEDIA_INLINE_MAX_BYTES = 6 * 1024 * 1024
+
+# 视频单独放宽（常见的短视频 10~15 MB；点击播放时才请求，不会每 4 秒轮询拉一遍）
+_PANEL_VIDEO_INLINE_MAX_BYTES = 32 * 1024 * 1024
 
 # 队列 / 汇总池待发条目的预览上限（每条消息都要提取摘要，别一次拼太多）
 _PANEL_PENDING_PREVIEW = 200

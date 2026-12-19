@@ -9,7 +9,7 @@ from .chain import _at_passthrough_platforms, _sanitize_at_chain_for_target, _sa
 from .forward import _chain_has_media, _expand_forward_components, _is_single_forward_chain, _native_forward_message_id
 from .content import _content_types_for, _digest_chain_for_types, _digest_types_for, _filter_chain_by_types, _should_attach_header
 from .queue import _is_send_timeout, _send_with_timeout_retry
-from .tracker import _chain_summary, _track_forward
+from .tracker import _chain_media, _chain_summary, _track_forward
 from ..utils.media import _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_queue
 
 
@@ -266,9 +266,9 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             self._cooldowns[cd_key] = time.time() + cooldown_sec
                         _track_forward(
                             self, status="sent", via="native",
-                            summary=_chain_summary(sanitized_chain),
+                            summary=_chain_summary(sanitized_chain), media=_chain_media(sanitized_chain),
                             source=source_umo, target=target, rule_label=f"#{rid}",
-                            rule_name=str(rule.get("remark") or "").strip(),
+                            rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                         )
                         continue
                     # 原生转发失败（或来源头没发出去）→ 落到下面的重建链路。
@@ -383,7 +383,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         use_proxy, proxy_url,
                         rule_key=rule_key, rule_label=f"#{rid}",
                         rule_name=str(rule.get("remark") or "").strip(),
-                        source_umo=source_umo,
+                        source_umo=source_umo, trace_id=digest_msg_id,
                         native_forward=queue_native_info,
                         card_rebuilt_chain=card_rebuilt,
                         arrived_at=arrived_at,
@@ -401,17 +401,17 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         self._cooldowns[cd_key] = time.time() + cooldown_sec
                     _track_forward(
                         self, status="sent", via="direct",
-                        summary=_chain_summary(new_chain),
+                        summary=_chain_summary(new_chain), media=_chain_media(new_chain),
                         source=source_umo, target=target, rule_label=f"#{rid}",
-                        rule_name=str(rule.get("remark") or "").strip(),
+                        rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                     )
                 except ValueError as e:
                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 不合法的 session 字符串，转发失败: {e}")
                     _track_forward(
                         self, status="failed", via="direct",
-                        summary=_chain_summary(new_chain),
+                        summary=_chain_summary(new_chain), media=_chain_media(new_chain),
                         source=source_umo, target=target, rule_label=f"#{rid}",
-                        rule_name=str(rule.get("remark") or "").strip(),
+                        rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                         detail=f"不合法的 session 字符串: {e}",
                     )
                 except Exception as e:
@@ -429,9 +429,9 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 转发超时（{first_err}），延迟后重试成功")
                             _track_forward(
                                 self, status="sent", via="direct",
-                                summary=_chain_summary(new_chain),
+                                summary=_chain_summary(new_chain), media=_chain_media(new_chain),
                                 source=source_umo, target=target, rule_label=f"#{rid}",
-                                rule_name=str(rule.get("remark") or "").strip(),
+                                rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                             )
                     if not sent_ok:
                         # 第一层降级：AstrBot 核心重新本地化所有媒体。
@@ -454,9 +454,9 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                 self._cooldowns[cd_key] = time.time() + cooldown_sec
                             _track_forward(
                                 self, status="sent", via="direct",
-                                summary=_chain_summary(fallback_out),
+                                summary=_chain_summary(fallback_out), media=_chain_media(fallback_out),
                                 source=source_umo, target=target, rule_label=f"#{rid}",
-                                rule_name=str(rule.get("remark") or "").strip(),
+                                rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                             )
                         except Exception as e2:
                             # 第二层降级：远程 URL 媒体
@@ -470,26 +470,26 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                         self._cooldowns[cd_key] = time.time() + cooldown_sec
                                     _track_forward(
                                         self, status="sent", via="direct",
-                                        summary=_chain_summary(fb_chain),
+                                        summary=_chain_summary(fb_chain), media=_chain_media(fb_chain),
                                         source=source_umo, target=target, rule_label=f"#{rid}",
-                                        rule_name=str(rule.get("remark") or "").strip(),
+                                        rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                                     )
                                 except Exception as e3:
                                     logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败（本地化重试后仍失败）: {e3}")
                                     _track_forward(
                                         self, status="failed", via="direct",
-                                        summary=_chain_summary(new_chain),
+                                        summary=_chain_summary(new_chain), media=_chain_media(new_chain),
                                         source=source_umo, target=target, rule_label=f"#{rid}",
-                                        rule_name=str(rule.get("remark") or "").strip(),
+                                        rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                                         detail=f"发送失败: {e3}",
                                     )
                             else:
                                 logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 转发失败: {e2}")
                                 _track_forward(
                                     self, status="failed", via="direct",
-                                    summary=_chain_summary(new_chain),
+                                    summary=_chain_summary(new_chain), media=_chain_media(new_chain),
                                     source=source_umo, target=target, rule_label=f"#{rid}",
-                                    rule_name=str(rule.get("remark") or "").strip(),
+                                    rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                                     detail=f"发送失败: {e2}",
                                 )
 

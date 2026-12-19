@@ -50,7 +50,7 @@ from ..utils.jsonio import load_json, save_json
 from ..utils.media import _prepare_chain_for_media_urls, _prepare_chain_for_queue
 from .forward import _ForwardNodes
 from .serialize import _deserialize_chain, _serialize_chain
-from .tracker import _chain_summary, _track_forward, _track_mark
+from .tracker import _chain_media, _chain_summary, _track_forward, _track_mark
 
 
 def _digest_pool_key(rule_key: str, target: str) -> str:
@@ -206,8 +206,8 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             f"本条消息被丢弃 → {target}。请调大 queue_max_size 或缩短汇总间隔。"
         )
         _track_forward(
-            self, status="failed", via="digest", summary=_chain_summary(chain),
-            source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+            self, status="failed", via="digest", summary=_chain_summary(chain), media=_chain_media(chain),
+            source=source_umo, target=target, trace_id=msg_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
             detail="定时汇总池已满（总上限），消息被丢弃",
         )
         return False
@@ -241,8 +241,8 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
             f"（{_DIGEST_MAX_POOL_ITEMS} 条），本条消息被丢弃 → {target}。请缩短汇总间隔。"
         )
         _track_forward(
-            self, status="failed", via="digest", summary=_chain_summary(chain),
-            source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+            self, status="failed", via="digest", summary=_chain_summary(chain), media=_chain_media(chain),
+            source=source_umo, target=target, trace_id=msg_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
             detail="该汇总池已满，消息被丢弃",
         )
         return False
@@ -274,8 +274,8 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
         "proxy_url": proxy_url,
     })
     _track_forward(
-        self, status="pooled", via="digest", summary=_chain_summary(chain),
-        source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+        self, status="pooled", via="digest", summary=_chain_summary(chain), media=_chain_media(chain),
+        source=source_umo, target=target, trace_id=msg_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
         key=f"d:{uid}",
     )
     _digest_save(self)
@@ -401,6 +401,10 @@ def _digest_restore(self) -> None:
         )
     # 规则目标可能在停机 / 重载期间被改过：把挂在旧规则标识下的池子并回现行规则
     _digest_reconcile_pools(self)
+    # 规则周期 / 每日定点 / 保留记录等也可能被改过：让恢复出来的池子按现行规则生效
+    for rule in self.config.get("rules", []):
+        if isinstance(rule, dict):
+            _digest_sync_rule_pools(self, rule)
 
 
 def _digest_rule_index(self) -> list[tuple[str, list[str], str, dict]]:
@@ -419,6 +423,51 @@ def _digest_rule_index(self) -> list[tuple[str, list[str], str, dict]]:
             rule,
         ))
     return index
+
+
+def _digest_sync_rule_pools(self, rule: dict) -> int:
+    """规则改了汇总周期 / 每日定点 / 保留记录 / 同时照常转发后，让已有池子立刻跟上。
+
+    池子的 `interval_minutes` / `daily_at` / `due_at` 原本只在入池时刷新，改规则后
+    现有池子会继续沿用旧值（面板显示「每 60 分钟」但规则已是 30 分钟）。这里按规则
+    当前生效值更新该规则所有池子的字段；周期或定点发生变化时按池内最早一条消息的
+    时间重算 due_at，并唤醒 worker。返回更新的池子数量。"""
+    minutes = self._digest_interval_for(rule)
+    daily_at = self._digest_daily_at_for(rule)
+    if minutes <= 0 and not daily_at:
+        return 0
+    rule_key = self._rule_key(rule)
+    pools = _digest_pools(self)
+    inflight = getattr(self, "_digest_inflight", None)
+    if not isinstance(inflight, set):
+        inflight = set()
+    updated = 0
+    for key, pool in pools.items():
+        if not isinstance(pool, dict) or key in inflight:
+            continue
+        if str(pool.get("rule_key") or "") != rule_key:
+            continue
+        new_minutes = max(int(minutes or 0), 1)
+        old_minutes = int(pool.get("interval_minutes") or 0)
+        old_daily = str(pool.get("daily_at") or "")
+        new_daily = str(daily_at or "")
+        pool["interval_minutes"] = new_minutes
+        pool["daily_at"] = new_daily
+        pool["preserve_forward"] = self._rule_digest_preserve_forward(rule)
+        pool["also_send"] = self._digest_also_send_for(rule)
+        if new_minutes != old_minutes or new_daily != old_daily:
+            items = [it for it in (pool.get("items") or ()) if isinstance(it, dict)]
+            first_ts = min((float(it.get("ts") or 0.0) for it in items), default=0.0)
+            if first_ts > 0:
+                if new_daily:
+                    pool["due_at"] = self._digest_next_daily_ts(new_daily, first_ts)
+                else:
+                    pool["due_at"] = first_ts + new_minutes * 60
+                _digest_wake_event(self).set()
+        updated += 1
+    if updated:
+        _digest_save(self, force=True)
+    return updated
 
 
 def _digest_reconcile_pools(self) -> tuple[int, int]:
@@ -1090,8 +1139,10 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
             _track_forward(
                 self, key=f"d:{item_uid}" if item_uid else "",
                 status="sent" if ok else "failed", via="digest",
-                summary=_chain_summary(it.get("chain") or []),
+                summary=_chain_summary(it.get("chain") or []), media=_chain_media(it.get("chain") or []),
                 source=str(it.get("source_umo") or ""), target=target,
+                trace_id=str(it.get("msg_id") or ""),
+                rule_key=str(pool.get("rule_key") or ""),
                 rule_label=pool_label, rule_name=pool_name,
                 detail=(
                     f"随定时汇总记录发出（本批 {len(chunk)} 条）"
@@ -1135,8 +1186,10 @@ async def _digest_send_individually(self, pool: dict, items: list, *,
         _track_forward(
             self, key=f"d:{item_uid}" if item_uid else "",
             status="sent" if ok else "failed", via="digest",
-            summary=_chain_summary(it.get("chain") or []),
+            summary=_chain_summary(it.get("chain") or []), media=_chain_media(it.get("chain") or []),
             source=str(it.get("source_umo") or ""), target=target,
+            trace_id=str(it.get("msg_id") or ""),
+            rule_key=str(pool.get("rule_key") or ""),
             rule_label=str(pool.get("rule_label") or ""),
             rule_name=str(pool.get("rule_name") or ""),
             detail="" if ok else "发送失败（保留在池中重试）",

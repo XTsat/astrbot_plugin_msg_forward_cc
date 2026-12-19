@@ -23,6 +23,7 @@ from .core import forward_flow as _forward_flow
 from .core import panel as _panel
 from .core import queue as _queue
 from .core import rules as _rules
+from .core import tracker as _tracker
 
 
 class MsgForward(star.Star):
@@ -35,6 +36,8 @@ class MsgForward(star.Star):
         self.queue_file = self.data_dir / "queue.json"
         # 定时汇总池：攒着的消息与各池的下次发送时刻（重启/重载后恢复）
         self.digest_file = self.data_dir / "digest.json"
+        # 转发记录（面板用）：落盘保存，重启/重载后仍能查看
+        self.records_file = self.data_dir / "records.json"
 
         # 队列媒体缓存目录：AstrBot data 目录下持久化子目录（重启/重载不丢文件）
         media_mod._MEDIA_CACHE_DIR = self.data_dir / "media"
@@ -100,11 +103,18 @@ class MsgForward(star.Star):
         self._migrate_forward_layers()
         self._migrate_queue_pacing_mode()
         self._migrate_forward_content_type()
+        # 给缺标识的旧规则补稳定 rule_id（同来源/目标的多条规则不再共用汇总池）
+        self._ensure_rule_ids()
+        # 恢复上次保存的转发记录（重启/重载后仍能在面板里看到）
+        _tracker._track_load(self)
         # 注册 WebUI 转发面板接口（旧版 AstrBot 没有 register_web_api 时自动跳过）
         _panel._register_view_apis(self)
 
     def _migrate_legacy_umo_lists(self):
         return _config._migrate_legacy_umo_lists(self)
+
+    def _ensure_rule_ids(self) -> bool:
+        return _config._ensure_rule_ids(self)
 
     # 已合并进 enhance 的旧分组 → 其下的配置项
     _LEGACY_GROUP_MOVES: dict[str, tuple[str, ...]] = {
@@ -165,13 +175,16 @@ class MsgForward(star.Star):
 
     @staticmethod
     def _rule_key(rule: dict) -> str:
-        """规则的稳定标识（供队列积压按规则归集统计）。
+        """规则的稳定标识（队列桶 / 汇总池 / 记录归属）。
 
-        由规则自身的 source_umo 与 target_umo 内容派生，不依赖规则编号，
-        因此规则增删、排序后已入队的消息仍能正确归属到对应规则。"""
+        由「来源=>目标」加规则的 rule_id 派生；rule_id 随配置保存，规则增删 / 排序后
+        不变，同时避免两条来源、目标相同但配置不同的规则撞成同一个键。旧规则没补
+        rule_id 时退回纯「来源=>目标」形态（兼容旧数据与测试夹具）。"""
         srcs = "|".join(MsgForward._umo_list(rule, "source_umo"))
         dsts = "|".join(MsgForward._umo_list(rule, "target_umo"))
-        return f"{srcs}=>{dsts}"
+        uid = str(rule.get("rule_id") or "").strip()
+        base = f"{srcs}=>{dsts}"
+        return f"{base}#{uid}" if uid else base
 
     def _add_rule(self, source_umo: str, target_umo: str, hide_header: bool) -> int:
         return _rules._add_rule(self, source_umo, target_umo, hide_header)
@@ -1712,8 +1725,8 @@ class MsgForward(star.Star):
     async def _queue_flush_guard(self) -> None:
         return await _queue._queue_flush_guard(self)
 
-    def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', rule_name: str='', source_umo: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None, batch: str=''):
-        return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, rule_name, source_umo, native_forward, card_rebuilt_chain, arrived_at, batch)
+    def _enqueue_send(self, target: str, result: MessageEventResult, interval: int, sanitized_chain, header_text: str, has_media: bool, use_proxy: bool, proxy_url, rule_key: str='', rule_label: str='', rule_name: str='', source_umo: str='', trace_id: str='', native_forward: dict | None=None, card_rebuilt_chain: list | None=None, arrived_at: float | None=None, batch: str=''):
+        return _queue._enqueue_send(self, target, result, interval, sanitized_chain, header_text, has_media, use_proxy, proxy_url, rule_key, rule_label, rule_name, source_umo, trace_id, native_forward, card_rebuilt_chain, arrived_at, batch)
 
     def _load_persisted_queue(self) -> list:
         return _queue._load_persisted_queue(self)
@@ -2093,13 +2106,28 @@ class MsgForward(star.Star):
     async def api_panel_state(self) -> object:
         return await _panel._api_state(self)
 
+    async def api_panel_settings(self) -> object:
+        return await _panel._api_settings(self)
+
     async def api_panel_records(self) -> object:
         return await _panel._api_records(self)
 
     async def api_panel_action(self) -> object:
         return await _panel._api_action(self)
 
+    async def api_panel_media(self) -> object:
+        return await _panel._api_media(self)
+
     async def terminate(self):
+        # 把内存里还没落盘的转发记录补写一次（节流窗口内的最后几条）
+        handle = getattr(self, "_track_flush_handle", None)
+        if handle is not None:
+            try:
+                handle.cancel()
+            except Exception:
+                pass
+            self._track_flush_handle = None
+        _tracker._track_save(self, force=True)
         # 只 cancel 不 await 会留下 "Task was destroyed but it is pending"，
         # 且正在进行的落盘可能没跑完；统一取消后等它们收尾
         pending: list[asyncio.Task] = []

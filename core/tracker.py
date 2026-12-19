@@ -1,13 +1,19 @@
-"""转发记录追踪：内存里的最近转发事件，供 WebUI 转发面板展示与筛选。
+"""转发记录追踪：最近转发事件，供 WebUI 转发面板展示与筛选。
 
-只记「本次运行」发生的事（刷新页面不丢、重载插件清空）：队列与汇总池本身有
-持久化状态，面板直接读它们；这里补的是「哪条消息在什么时候被转去了哪里、
-走的是直接转发 / 原生转发 / 发送队列 / 定时汇总、成功了没有」。环形缓冲，
-超出上限丢弃最旧记录，不落盘、不加锁（全部在事件循环单线程内读写）。
+记录一条消息「什么时候被转去了哪里、走的是直接转发 / 原生转发 / 发送队列 /
+定时汇总、成功了没有」，以及这条消息里的图片 / 视频等媒体线索（供面板内联预览）。
+记录保留最近 500 条，并节流落盘到插件数据目录（records.json），重启 / 重载后仍能
+看到；同时保留队列 / 汇总池条目 uid 的绑定键，重启恢复的待发条目发出时能原地
+更新记录状态。环形缓冲，不加锁（全部在事件循环单线程内读写）。
 """
 from __future__ import annotations
 
+import asyncio
 import time
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from astrbot.api import logger
 
 from astrbot.core.message.components import (
     At,
@@ -22,7 +28,12 @@ from astrbot.core.message.components import (
     Video,
 )
 
-from ..domain.constants import _TRACK_MAX_RECORDS, _TRACK_SUMMARY_LIMIT
+from ..domain.constants import (
+    _TRACK_MAX_RECORDS,
+    _TRACK_SAVE_MIN_INTERVAL,
+    _TRACK_SUMMARY_LIMIT,
+)
+from ..utils.jsonio import load_json, save_json
 from .content import _comp_type_name
 
 # 组件 → 摘要占位文本（顺序敏感：先判具体子类，最后才落到类型名兜底）
@@ -74,6 +85,120 @@ def _chain_summary(chain, limit: int = _TRACK_SUMMARY_LIMIT) -> str:
     return text
 
 
+# 组件类型 → 媒体类别（面板预览用）
+_MEDIA_KINDS = ((Image, "image"), (Video, "video"), (Record, "record"), (File, "file"))
+
+
+def _local_path_from_ref(raw: str) -> str:
+    """把 file:// 之类引用转成本地路径；http/base64/data 返回空串。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.startswith("file://"):
+        try:
+            return unquote(urlparse(text).path)
+        except ValueError:
+            return ""
+    if text.startswith(("http://", "https://", "base64://", "data:")):
+        return ""
+    return text
+
+
+def _media_descriptor(comp) -> dict | None:
+    """从媒体组件里提取可预览线索（本地路径 / 远程 URL），拿不到返回 None。"""
+    kind = ""
+    for cls, name in _MEDIA_KINDS:
+        if isinstance(comp, cls):
+            kind = name
+            break
+    if not kind:
+        return None
+    path = ""
+    url = ""
+    try:
+        raw_path = str(getattr(comp, "path", "") or "").strip()
+    except Exception:
+        raw_path = ""
+    if raw_path and not raw_path.startswith(("http://", "https://", "base64://", "data:")):
+        path = raw_path
+    try:
+        raw_file = str(
+            getattr(comp, "file_" if kind == "file" else "file", "") or ""
+        ).strip()
+    except Exception:
+        raw_file = ""
+    if raw_file:
+        if raw_file.startswith(("http://", "https://")):
+            url = url or raw_file
+        elif not raw_file.startswith(("base64://", "data:")):
+            path = path or _local_path_from_ref(raw_file)
+    try:
+        raw_url = str(getattr(comp, "url", "") or "").strip()
+    except Exception:
+        raw_url = ""
+    if raw_url.startswith(("http://", "https://")):
+        url = url or raw_url
+    if not path and not url:
+        return None
+    desc: dict[str, str] = {"kind": kind, "path": path, "url": url}
+    if kind == "file":
+        try:
+            name = str(getattr(comp, "name", "") or "").strip()
+        except Exception:
+            name = ""
+        if name:
+            desc["name"] = name
+    return desc
+
+
+def _chain_media(chain, out: list[dict] | None = None, limit: int = 8) -> list[dict]:
+    """取消息链里的媒体预览线索（递归节点 / 嵌套记录，最多 limit 条）。"""
+    if out is None:
+        out = []
+    for comp in chain or ():
+        if len(out) >= limit:
+            break
+        desc = _media_descriptor(comp)
+        if desc:
+            out.append(desc)
+            if len(out) >= limit:
+                break
+        for attr in ("nodes", "content"):
+            try:
+                children = getattr(comp, attr, None)
+            except Exception:
+                children = None
+            if isinstance(children, list):
+                _chain_media(children, out, limit)
+                if len(out) >= limit:
+                    break
+    return out
+
+
+def _normalize_media(media) -> list[dict]:
+    """把媒体线索归一化成可 JSON 序列化的字典列表（去掉空项 / 未知字段）。"""
+    out: list[dict] = []
+    for item in media or ():
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not path and not url:
+            continue
+        desc = {
+            "kind": str(item.get("kind") or "file"),
+            "path": path,
+            "url": url if url.startswith(("http://", "https://")) else "",
+        }
+        name = str(item.get("name") or "").strip()
+        if name:
+            desc["name"] = name
+        out.append(desc)
+        if len(out) >= 8:
+            break
+    return out
+
+
 def _track_state(self) -> dict:
     """取转发记录容器（懒创建，供未跑 __init__ 的测试实例使用）。"""
     state = getattr(self, "_forward_track", None)
@@ -86,8 +211,9 @@ def _track_state(self) -> dict:
 
 
 def _track_forward(self, *, status: str, via: str = "", summary: str = "",
-                   source: str = "", target: str = "", rule_label: str = "",
-                   rule_name: str = "", detail: str = "", key: str = "") -> dict:
+                   source: str = "", target: str = "", trace_id: str = "",
+                   rule_key: str = "", rule_label: str = "", rule_name: str = "",
+                   detail: str = "", key: str = "", media=None) -> dict:
     """记一条转发事件并返回记录；带 key 时同一条消息的状态原地更新。
 
     状态取 queued（已入队）/ pooled（已入汇总池）/ sent（已发送）/ failed（失败）；
@@ -100,6 +226,7 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
     if via not in _TRACK_VIAS:
         via = ""
     now = time.time()
+    media_items = _normalize_media(media)
     record = state["index"].get(key) if key else None
     if record is not None:
         record["ts"] = now
@@ -112,15 +239,22 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
             record["source"] = source
         if target:
             record["target"] = target
+        if trace_id:
+            record["trace_id"] = trace_id
+        if rule_key:
+            record["rule_key"] = rule_key
         if rule_label:
             record["rule_label"] = rule_label
         if rule_name:
             record["rule_name"] = rule_name
         record["detail"] = str(detail or "")
+        if media_items:
+            record["media"] = media_items
         if status == "sent":
             state["sent"] = int(state.get("sent") or 0) + 1
         elif status == "failed":
             state["failed"] = int(state.get("failed") or 0) + 1
+        _track_save(self)
         return record
     state["seq"] += 1
     record = {
@@ -131,10 +265,13 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
         "summary": str(summary or ""),
         "source": str(source or ""),
         "target": str(target or ""),
+        "trace_id": str(trace_id or ""),
+        "rule_key": str(rule_key or ""),
         "rule_label": str(rule_label or ""),
         "rule_name": str(rule_name or ""),
         "detail": str(detail or ""),
         "key": key,
+        "media": media_items,
     }
     records = state["records"]
     records.append(record)
@@ -149,6 +286,7 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
         state["sent"] = int(state.get("sent") or 0) + 1
     elif status == "failed":
         state["failed"] = int(state.get("failed") or 0) + 1
+    _track_save(self)
     return record
 
 
@@ -169,6 +307,7 @@ def _track_mark(self, key: str, *, status: str, detail: str = "") -> bool:
         state["failed"] = int(state.get("failed") or 0) + 1
     elif status == "sent":
         state["sent"] = int(state.get("sent") or 0) + 1
+    _track_save(self)
     return True
 
 
@@ -212,6 +351,7 @@ def _track_clear(self) -> int:
     self._forward_track = {
         "records": [], "index": {}, "seq": state["seq"], "sent": 0, "failed": 0,
     }
+    _track_save(self, force=True)
     return removed
 
 
@@ -223,3 +363,122 @@ def _rule_label_for_key(self, rule_key: str) -> tuple[str, str]:
         if isinstance(rule, dict) and self._rule_key(rule) == rule_key:
             return f"#{idx}", str(rule.get("remark") or "").strip()
     return "", ""
+
+
+# ----- 落盘与恢复（records.json） -----
+
+def _track_save(self, *, force: bool = False) -> None:
+    """把转发记录写盘（节流）；没到间隔就安排稍后强制补写，终止时调用方传 force。"""
+    path = getattr(self, "records_file", None)
+    if path is None:
+        return
+    now = time.monotonic()
+    last = float(getattr(self, "_track_save_at", 0.0) or 0.0)
+    if not force and now - last < _TRACK_SAVE_MIN_INTERVAL:
+        _track_schedule_flush(self)
+        return
+    state = _track_state(self)
+    try:
+        file_path = Path(path)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        save_json(file_path, {
+            "records": state["records"],
+            "seq": state["seq"],
+            "sent": state["sent"],
+            "failed": state["failed"],
+        })
+        self._track_save_at = now
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 写入转发记录失败：{e}")
+
+
+def _track_schedule_flush(self) -> None:
+    """节流跳过写盘后，安排一次延迟强制落盘（避免最后一条记录永远留在内存）。"""
+    if getattr(self, "_track_flush_handle", None) is not None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    def _flush() -> None:
+        self._track_flush_handle = None
+        _track_save(self, force=True)
+
+    try:
+        self._track_flush_handle = loop.call_later(_TRACK_SAVE_MIN_INTERVAL, _flush)
+    except Exception:
+        self._track_flush_handle = None
+
+
+def _track_load(self) -> int:
+    """启动时从 records.json 恢复最近转发记录，返回恢复条数。"""
+    path = getattr(self, "records_file", None)
+    if path is None:
+        return 0
+    file_path = Path(path)
+    try:
+        if not file_path.exists():
+            return 0
+        data = load_json(file_path)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取转发记录失败（忽略旧记录）：{e}")
+        return 0
+    raw = data.get("records") if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        return 0
+    records: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            rec_id = int(item.get("id") or 0)
+            ts = float(item.get("ts") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        status = str(item.get("status") or "")
+        if status not in _TRACK_STATUSES:
+            status = "sent"
+        record = {
+            "id": rec_id,
+            "ts": ts,
+            "status": status,
+            "via": str(item.get("via") or ""),
+            "summary": str(item.get("summary") or ""),
+            "source": str(item.get("source") or ""),
+            "target": str(item.get("target") or ""),
+            "trace_id": str(item.get("trace_id") or ""),
+            "rule_key": str(item.get("rule_key") or ""),
+            "rule_label": str(item.get("rule_label") or ""),
+            "rule_name": str(item.get("rule_name") or ""),
+            "detail": str(item.get("detail") or ""),
+            "key": str(item.get("key") or ""),
+            "media": _normalize_media(item.get("media")),
+        }
+        records.append(record)
+    records = records[-_TRACK_MAX_RECORDS:]
+    index: dict = {}
+    max_id = 0
+    for record in records:
+        if record["id"] > max_id:
+            max_id = record["id"]
+        if record["key"]:
+            index[record["key"]] = record
+    seq = max_id
+    if isinstance(data, dict):
+        try:
+            seq = max(seq, int(data.get("seq") or 0))
+        except (TypeError, ValueError):
+            pass
+    sent = int(data.get("sent") or 0) if isinstance(data, dict) else 0
+    failed = int(data.get("failed") or 0) if isinstance(data, dict) else 0
+    self._forward_track = {
+        "records": records,
+        "index": index,
+        "seq": seq,
+        "sent": sent,
+        "failed": failed,
+    }
+    if records:
+        logger.info(f"✅ [astrbot_plugin_msg_forward_cc] 已从磁盘恢复 {len(records)} 条转发记录")
+    return len(records)

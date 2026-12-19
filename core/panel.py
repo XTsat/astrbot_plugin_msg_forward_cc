@@ -7,8 +7,13 @@
 """
 from __future__ import annotations
 
+import asyncio
+import base64
 import copy
+import mimetypes
+import secrets
 import time
+from pathlib import Path
 
 from astrbot.api import logger
 
@@ -16,9 +21,11 @@ from ..domain.constants import (
     _CONTENT_TYPE_ALIASES,
     _DIGEST_MAX_MINUTES,
     _DIGEST_MIN_MINUTES,
+    _PANEL_MEDIA_INLINE_MAX_BYTES,
     _PANEL_PENDING_PREVIEW,
     _PANEL_RECORDS_MAX,
     _PANEL_UMO_ALIAS_TTL,
+    _PANEL_VIDEO_INLINE_MAX_BYTES,
     CONTENT_TYPES,
 )
 from .config import _normalize_daily_at
@@ -31,21 +38,25 @@ from .digest import (
     _digest_pool_item_reorder,
     _digest_pools,
     _digest_save,
+    _digest_sync_rule_pools,
     _digest_total_count,
 )
 from .filters import _unwrap_sender_entries
 from .queue import (
     _clear_queue_now,
+    _queue_find_item,
     _queue_item_delete,
     _queue_reorder_bucket,
     _start_queue_flush,
 )
 from .tracker import (
+    _chain_media,
     _chain_summary,
     _rule_label_for_key,
     _track_clear,
     _track_mark,
     _track_records,
+    _track_state,
     _track_stats,
 )
 
@@ -66,6 +77,280 @@ _UMO_TYPE_LABELS = {
 
 class PanelActionError(ValueError):
     """面板操作的用户可见错误（参数不合法 / 规则不存在），按 400 返回给前端。"""
+
+
+def _clean_line_list(value) -> list[str]:
+    """把表单里的多行文本 / 列表统一成去空行后的字符串列表。"""
+    if not value:
+        return []
+    if isinstance(value, str):
+        raw = value.splitlines()
+    elif isinstance(value, (list, tuple)):
+        raw = []
+        for item in value:
+            if isinstance(item, dict):
+                item = item.get("rule") or item.get("value") or item.get("text") or ""
+            raw.append(str(item))
+    else:
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def _content_keys_from_raw(raw) -> list[str]:
+    """把规则里的内容类型列表（键或中文标签 / 别名）归一化为配置键列表。"""
+    keys = set()
+    for item in _clean_line_list(raw):
+        key = _CONTENT_TYPE_ALIASES.get(item.lower())
+        if key:
+            keys.add(key)
+    return [key for key in CONTENT_TYPES if key in keys]
+
+
+def _tristate_value(value) -> str:
+    """三态配置值：inherit / true / false（兼容布尔）。"""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str(value or "inherit").strip().lower()
+    return text if text in ("inherit", "true", "false") else "inherit"
+
+
+def _rule_tristate_raw(rule: dict, key: str) -> str:
+    """规则里三态配置的原始值（inherit / true / false），兼容旧版布尔存储。"""
+    val = rule.get(key)
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, str) and val.strip().lower() in ("true", "false"):
+        return val.strip().lower()
+    return "inherit"
+
+
+# ----- 全局设置页：可编辑的全局配置项 -----
+# type: bool / int / select / text / content_types / lines
+_GLOBAL_SETTINGS_FIELDS: list[dict] = [
+    {"key": "default_hide_header", "group": "基础设置", "type": "bool",
+     "label": "新建规则默认隐藏来源信息头", "default": False,
+     "hint": "只影响之后新建的规则；已有规则可在节点编辑面板单独设置。"},
+    {"key": "header_template", "group": "基础设置", "type": "text", "wide": True,
+     "label": "来源信息头模板", "default": "",
+     "hint": "可用变量：{sender_name} {sender_id} {platform} {msg_type} {conversation_id}；留空用默认格式。"},
+    {"key": "default_content_types", "group": "基础设置", "type": "content_types",
+     "label": "默认转发的内容类型", "default": ["plain", "image", "face", "record", "video", "file", "at", "forward", "other"],
+     "hint": "新建规则默认转发的内容类型；指令消息默认不转发，需要时勾「指令」。"},
+
+    {"key": "forward_keep_time", "group": "聊天记录转发", "type": "bool",
+     "label": "聊天记录保留原始发送时间", "default": True,
+     "hint": "关闭后记录里显示转发时间。"},
+    {"key": "forward_send_mode", "group": "聊天记录转发", "type": "select",
+     "label": "合并记录发送方式", "default": "auto",
+     "options": ["auto", "native", "rebuild"], "labels": ["自动（推荐）", "优先原生", "优先重建"],
+     "hint": "自动：能原生转发就原生；优先重建：逐条重写并尽量还原卡片。"},
+    {"key": "forward_node_avatar", "group": "聊天记录转发", "type": "bool",
+     "label": "聊天记录里反查发送者头像", "default": True,
+     "hint": "按昵称反查真实 QQ 号，让记录显示发送者头像。"},
+    {"key": "forward_card_preview", "group": "聊天记录转发", "type": "select",
+     "label": "聊天记录卡片预览", "default": "source",
+     "options": ["source", "title", "off"], "labels": ["来源 + 标题（原样）", "仅标题", "不显示（[卡片消息]）"],
+     "hint": "卡片在预览行的显示方式。"},
+    {"key": "forward_total_layers", "group": "聊天记录转发", "type": "int", "min": 1, "max": 10,
+     "label": "聊天记录最多保留几层", "default": 3,
+     "hint": "含最外层记录在内的总层数，默认 3；填 1 只保留最外层。"},
+
+    {"key": "filter_mode", "group": "过滤与名单", "type": "select",
+     "label": "消息过滤模式", "default": "off",
+     "options": ["off", "blacklist", "whitelist"], "labels": ["不过滤", "黑名单", "白名单"],
+     "hint": "黑名单=命中不转发；白名单=命中才转发。"},
+    {"key": "filter_patterns", "group": "过滤与名单", "type": "text", "wide": True,
+     "label": "全局过滤规则列表", "default": "",
+     "hint": "每行一条；regex: 前缀为正则，其余按关键词匹配（不区分大小写）。"},
+    {"key": "sender_filter_mode", "group": "过滤与名单", "type": "select",
+     "label": "全局用户黑白名单模式", "default": "off",
+     "options": ["off", "blacklist", "whitelist"], "labels": ["不过滤", "黑名单", "白名单"],
+     "hint": "按发送者 UID 过滤；名单为空时不生效。"},
+    {"key": "sender_filter_list", "group": "过滤与名单", "type": "text", "wide": True,
+     "label": "全局用户名单", "default": "",
+     "hint": "每行一个 UID（见 /sid）；多适配器同号写 BotID:UID。"},
+
+    {"key": "queue_enabled", "group": "发送队列", "type": "bool",
+     "label": "发送队列总开关", "default": True,
+     "hint": "关闭后所有规则立即转发（紧急刹车）。"},
+    {"key": "default_queue_interval_seconds", "group": "发送队列", "type": "int", "min": 0, "max": 86400,
+     "label": "默认发送队列间隔（秒）", "default": 0,
+     "hint": "新建规则的默认间隔；0=立即转发。"},
+    {"key": "default_cooldown_seconds", "group": "发送队列", "type": "int", "min": 0, "max": 86400,
+     "label": "默认转发冷却（秒）", "default": 0,
+     "hint": "新建规则的默认冷却；0=关闭。"},
+    {"key": "queue_max_size", "group": "发送队列", "type": "int", "min": 0, "max": 1000000,
+     "label": "队列总长度上限（条）", "default": 0,
+     "hint": "全部规则合计；0=不限。"},
+    {"key": "queue_localize_media", "group": "发送队列", "type": "select",
+     "label": "队列媒体本地化", "default": "auto",
+     "options": ["auto", "always", "off"], "labels": ["自动（推荐）", "全部本地化", "不本地化"],
+     "hint": "队列延迟后源文件可能失效，自动=只拷贝可能失效的本地临时文件。"},
+    {"key": "queue_pacing_mode", "group": "发送队列", "type": "select",
+     "label": "队列发送节奏模式", "default": "start",
+     "options": ["finish", "start", "per_message"],
+     "labels": ["发完一批再等满间隔", "从开始发送算间隔", "累加等间隔"],
+     "hint": "三种都是按顺序逐批发，区别只在间隔从哪算。"},
+    {"key": "queue_batch_targets", "group": "发送队列", "type": "bool",
+     "label": "多目标同批发送", "default": True,
+     "hint": "开：同一条消息的多个目标一起发；关：每个目标各占一次间隔。"},
+    {"key": "queue_media_retention_hours", "group": "发送队列", "type": "int", "min": 0, "max": 8760,
+     "label": "队列媒体缓存保留（小时）", "default": 24,
+     "hint": "0=按默认 24 小时；重启时会清理全部缓存。"},
+
+    {"key": "digest_enabled", "group": "定时汇总", "type": "bool",
+     "label": "定时汇总总开关", "default": True,
+     "hint": "关闭后所有规则按普通流程（队列 / 立即）转发（紧急刹车）。"},
+    {"key": "default_digest_interval_minutes", "group": "定时汇总", "type": "int", "min": 0, "max": 1440,
+     "label": "默认汇总周期（分钟）", "default": 0,
+     "hint": "新建规则的默认周期；0=关闭。"},
+    {"key": "digest_merge_min_count", "group": "定时汇总", "type": "int", "min": 1, "max": 1000,
+     "label": "合并门槛（条）", "default": 2,
+     "hint": "少于该值改为逐条单独发；1=总是合并。"},
+    {"key": "digest_summary_mode", "group": "定时汇总", "type": "select",
+     "label": "汇总提示怎么显示", "default": "inside",
+     "options": ["inside", "separate", "off"],
+     "labels": ["放进聊天记录内部（不额外发消息）", "单独发一条消息", "不显示"],
+     "hint": "「📦 定时汇总 · …」这行提示放在哪。"},
+    {"key": "digest_preserve_forward", "group": "定时汇总", "type": "bool",
+     "label": "汇总时保留原有聊天记录（全局默认）", "default": False,
+     "hint": "开启后攒下的聊天记录单独原样发；每条规则可单独覆盖。"},
+    {"key": "digest_header_template", "group": "合并记录外观", "type": "text", "wide": True,
+     "label": "汇总提示自定义文案", "default": "",
+     "hint": "占位符：{window} {count} {rule} {sources} {part}；填 off / - 则不加这一行。"},
+    {"key": "digest_forward_source", "group": "合并记录外观", "type": "text",
+     "label": "合并记录卡片顶部标题", "default": "",
+     "hint": "留空=协议端默认（群聊的聊天记录）。"},
+    {"key": "digest_forward_prompt", "group": "合并记录外观", "type": "text",
+     "label": "合并记录外部文案", "default": "",
+     "hint": "留空=协议端默认（[聊天记录]）。"},
+    {"key": "digest_forward_nickname", "group": "合并记录外观", "type": "text",
+     "label": "合并记录统一昵称", "default": "",
+     "hint": "留空=保留原发送者昵称。"},
+    {"key": "digest_forward_uin", "group": "合并记录外观", "type": "text",
+     "label": "合并记录统一 QQ 号", "default": "",
+     "hint": "决定头像；留空=保留原发送者；填 default/0 用默认头像。"},
+
+    {"key": "download_media_before_send", "group": "媒体与增强", "type": "bool",
+     "label": "发送媒体前先下载到本地", "default": False,
+     "hint": "跨设备转发提示找不到文件时再启用。"},
+    {"key": "at_nickname_lookup", "group": "媒体与增强", "type": "bool",
+     "label": "高级 @：按昵称反查 @ 对象", "default": False,
+     "hint": "把 @昵称 反查为真实成员后精确 @；仅 QQ 系有效。"},
+    {"key": "at_nickname_lookup_cache_ttl", "group": "媒体与增强", "type": "int", "min": 0, "max": 86400,
+     "label": "@ 反查群成员缓存（秒）", "default": 300,
+     "hint": "0=每次重新拉取。"},
+    {"key": "at_passthrough_extra_platforms", "group": "媒体与增强", "type": "lines", "wide": True,
+     "label": "额外允许 @ 透传的目标平台", "default": [],
+     "hint": "每行一个平台名；跨平台不要填。"},
+    {"key": "platform_names", "group": "媒体与增强", "type": "lines", "wide": True,
+     "label": "平台名称映射", "default": [],
+     "hint": "每行「原始平台名=显示名」，如 aiocqhttp=QQ；未命中的保持原名。"},
+]
+
+_GLOBAL_SETTINGS_TYPES = ("bool", "int", "select", "text", "content_types", "lines")
+
+
+def _setting_field_value(self, field: dict):
+    """读一个全局设置项的当前值（归一化成前端好用的形态）。"""
+    key = field["key"]
+    typ = field["type"]
+    default = field.get("default")
+    if typ == "bool":
+        return bool(self._conf_bool(key, bool(default)))
+    if typ == "int":
+        try:
+            return int(self._conf_get(key, default))
+        except (TypeError, ValueError):
+            return int(default or 0)
+    if typ == "content_types":
+        raw = self._conf_get(key, None)
+        keys = _content_keys_from_raw(raw)
+        if not keys and not raw:
+            keys = list(default or [])
+        return keys
+    if typ == "lines":
+        return _clean_line_list(self._conf_get(key, default))
+    value = self._conf_get(key, default)
+    return "" if value is None else str(value)
+
+
+def _global_settings_payload(self) -> dict:
+    """全局设置页的结构与当前值。"""
+    groups: list[dict] = []
+    by_title: dict[str, dict] = {}
+    for field in _GLOBAL_SETTINGS_FIELDS:
+        title = field["group"]
+        group = by_title.get(title)
+        if group is None:
+            group = {"title": title, "fields": []}
+            by_title[title] = group
+            groups.append(group)
+        meta = {
+            "key": field["key"],
+            "type": field["type"],
+            "label": field["label"],
+            "hint": field.get("hint", ""),
+            "wide": bool(field.get("wide")),
+            "value": _setting_field_value(self, field),
+        }
+        if field["type"] == "int":
+            meta["min"] = int(field.get("min", 0))
+            meta["max"] = int(field.get("max", 1000000))
+        if field["type"] == "select":
+            meta["options"] = list(field.get("options") or [])
+            meta["labels"] = list(field.get("labels") or field.get("options") or [])
+        group["fields"].append(meta)
+    return {
+        "groups": groups,
+        "content_types": [{"key": key, "label": label} for key, label in CONTENT_TYPES.items()],
+    }
+
+
+def _act_settings_update(self, body: dict) -> str:
+    """保存全局设置（只接受白名单字段，逐项校验后写回分组配置）。"""
+    values = body.get("values")
+    if not isinstance(values, dict):
+        raise PanelActionError("缺少设置内容")
+    fields = {field["key"]: field for field in _GLOBAL_SETTINGS_FIELDS}
+    saved = 0
+    for key, raw in values.items():
+        field = fields.get(str(key))
+        if field is None:
+            continue
+        label = field["label"]
+        typ = field["type"]
+        if typ == "bool":
+            value = bool(raw)
+        elif typ == "int":
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                raise PanelActionError(f"「{label}」必须是整数")
+            lo = int(field.get("min", 0))
+            hi = int(field.get("max", 1000000))
+            if value < lo or value > hi:
+                raise PanelActionError(f"「{label}」需在 {lo}–{hi} 之间")
+        elif typ == "select":
+            value = str(raw or "").strip()
+            if value not in (field.get("options") or []):
+                raise PanelActionError(f"「{label}」取值不合法")
+        elif typ == "content_types":
+            keys = _content_keys_from_raw(raw)
+            if not keys:
+                raise PanelActionError(f"「{label}」至少选择一种内容类型")
+            value = [k for k in CONTENT_TYPES if k in keys]
+        elif typ == "lines":
+            value = _clean_line_list(raw)
+        else:
+            value = "" if raw is None else str(raw)
+            if len(value) > 20000:
+                raise PanelActionError(f"「{label}」内容过长")
+        self._conf_set(field["key"], value)
+        saved += 1
+    if saved:
+        _save_config(self)
+    return f"✅ 全局设置已保存（{saved} 项）"
 
 
 # ----- 只读状态 -----
@@ -92,6 +377,7 @@ def _rule_rows(self) -> list[dict]:
             "enabled": bool(rule.get("enabled", True)),
             "hide_header": bool(rule.get("hide_header", False)),
             "cooldown": self._cooldown_for(rule),
+            "cooldown_custom": rule.get("cooldown_seconds") is not None,
             "forward_mode": "digest" if digest_active else ("queue" if queue_interval > 0 else "direct"),
             "queue_interval": queue_interval,
             "queue_max": self._rule_queue_max_size(rule),
@@ -100,10 +386,12 @@ def _rule_rows(self) -> list[dict]:
             "digest_daily_at": digest_daily,
             "digest_also_send": self._digest_also_send(rule),
             "digest_preserve_forward": self._rule_digest_preserve_forward(rule),
+            "digest_preserve_forward_raw": _rule_tristate_raw(rule, "digest_preserve_forward"),
             "digest_has_types": bool(rule.get("digest_content_types")),
             "digest_content_types": [
                 CONTENT_TYPES[k] for k in CONTENT_TYPES if k in digest_types
             ],
+            "digest_content_types_keys": _content_keys_from_raw(rule.get("digest_content_types")),
             "content_types": [
                 CONTENT_TYPES[k] for k in CONTENT_TYPES if k in allowed
             ],
@@ -112,11 +400,30 @@ def _rule_rows(self) -> list[dict]:
             ],
             "content_types_custom": bool(self._rule_content_types_raw(rule)),
             "at_lookup": bool(self._should_at_lookup(rule)),
+            "at_lookup_raw": _rule_tristate_raw(rule, "at_nickname_lookup"),
+            "download_media_raw": _rule_tristate_raw(rule, "download_media_before_send"),
+            "filter_mode": str(rule.get("filter_mode") or "inherit"),
+            "filter_patterns": _clean_line_list(rule.get("filter_patterns")),
             "sender_filter_mode": str(rule.get("sender_filter_mode") or "inherit"),
             "sender_filter_list": _unwrap_sender_entries(rule.get("sender_filter_list")),
             "use_proxy": bool(rule.get("use_proxy", False)),
+            "proxy_url": str(rule.get("proxy_url") or ""),
         })
     return rows
+
+
+def _public_media(chain) -> list[dict]:
+    """消息链里的媒体 → 面板可用的最小索引（不暴露本地路径 / URL）。"""
+    media = _chain_media(chain or [])
+    return [
+        {
+            "index": idx,
+            "kind": str(item.get("kind") or "file"),
+            "name": str(item.get("name") or ""),
+        }
+        for idx, item in enumerate(media)
+        if isinstance(item, dict)
+    ]
 
 
 def _queue_entries(self, limit: int = _PANEL_PENDING_PREVIEW) -> list[dict]:
@@ -148,6 +455,7 @@ def _queue_entries(self, limit: int = _PANEL_PENDING_PREVIEW) -> list[dict]:
                 "rule_name": cur_name or str(item.get("rule_name") or ""),
                 "target": str(item.get("target") or ""),
                 "summary": _chain_summary(chain),
+                "media": _public_media(chain),
                 "interval": int(item.get("interval") or 0),
                 "native": bool(item.get("native_forward")),
                 "due_in": max(0, int(round(due - now))) if due > 0 else 0,
@@ -208,6 +516,7 @@ def _digest_pool_rows(self) -> list[dict]:
                     "source_umo": str(it.get("source_umo") or ""),
                     "sender_name": str(it.get("sender_name") or ""),
                     "summary": _chain_summary(it.get("chain") or []),
+                    "media": _public_media(it.get("chain") or []),
                     "has_media": bool(it.get("has_media")),
                 }
                 for it in items
@@ -252,6 +561,7 @@ def _panel_state(self) -> dict:
         "rules": _rule_rows(self),
         "queue": _queue_state(self),
         "digest": _digest_state(self),
+        "default_cooldown": int(self._conf_get("default_cooldown_seconds", 0) or 0),
         "content_types": [{"key": key, "label": label} for key, label in CONTENT_TYPES.items()],
         "default_content_types_keys": [
             key for key in CONTENT_TYPES if key in _content_types_for({}, self.config)
@@ -290,6 +600,35 @@ def _platform_label_map(self) -> dict[str, str]:
                 if key.strip():
                     labels[key.strip()] = value.strip()
     return labels
+
+
+def _platform_umo_label(self, platform: str, labels: dict) -> str:
+    """给 UMO 第一段（常是平台适配器 ID，如 default）解析友好的平台显示名。
+
+    优先用适配器实例的适配器类型（如 aiocqhttp）去查配置 platform_names；
+    查不到类型时退回按原始 ID 查；两者都只能得到「默认 / default」时不显示平台徽标。"""
+    platform_id = str(platform or "").strip()
+    if not platform_id:
+        return ""
+    label = str(labels.get(platform_id) or "")
+    try:
+        getter = getattr(self.context, "get_platform_inst", None)
+        inst = getter(platform_id) if callable(getter) else None
+    except Exception:
+        inst = None
+    if inst is not None:
+        try:
+            meta = inst.meta()
+            adapter_name = str(getattr(meta, "name", "") or "").strip()
+        except Exception:
+            adapter_name = ""
+        if adapter_name:
+            label = str(labels.get(adapter_name) or adapter_name)
+    if not label:
+        label = platform_id
+    if label in ("默认", "default"):
+        return ""
+    return label
 
 
 async def _umo_info_map(self, umos) -> dict:
@@ -331,7 +670,7 @@ async def _umo_info_map(self, umos) -> dict:
         cache = {}
         for umo in wanted:
             info = _parse_umo(umo)
-            info["platform_label"] = labels.get(info["platform"], info["platform"])
+            info["platform_label"] = _platform_umo_label(self, info["platform"], labels)
             alias = alias_by_umo.get(umo)
             auto_name = str(getattr(alias, "auto_name", "") or "").strip() if alias else ""
             user_alias = str(getattr(alias, "user_alias", "") or "").strip() if alias else ""
@@ -545,6 +884,7 @@ def _act_rule_duplicate(self, body: dict) -> str:
     """复制一条规则为新规则（追加到列表末尾，配置原样带过去）。"""
     rules, idx, rule = _require_rule(self, body.get("id"))
     new_rule = copy.deepcopy(rule)
+    new_rule["rule_id"] = secrets.token_hex(4)
     base_remark = str(rule.get("remark") or "").strip()
     new_remark = f"{base_remark} 副本" if base_remark else f"规则 #{len(rules) + 1} 副本"
     new_rule["remark"] = new_remark[:60]
@@ -602,6 +942,85 @@ def _act_rule_quick_update(self, body: dict) -> str:
             rule["remark"] = remark
         else:
             rule.pop("remark", None)
+    if "cooldown_seconds" in body:
+        raw_cd = body.get("cooldown_seconds")
+        if raw_cd in (None, "", "inherit", "default"):
+            rule.pop("cooldown_seconds", None)
+        else:
+            try:
+                cd = int(raw_cd)
+            except (TypeError, ValueError):
+                raise PanelActionError("冷却时间必须是整数（秒）")
+            if cd < 0 or cd > 86400:
+                raise PanelActionError("冷却时间需在 0–86400 秒之间")
+            rule["cooldown_seconds"] = cd
+    if "sources" in body:
+        sources = _split_umos(body.get("sources"))
+        if not sources:
+            raise PanelActionError("来源会话不能为空")
+        for umo in sources:
+            _validate_umo(umo)
+        if sources != self._umo_list(rule, "source_umo"):
+            rule["source_umo"] = "\n".join(sources)
+            changed_key = True
+    if "filter_mode" in body:
+        fm = str(body.get("filter_mode") or "inherit").strip().lower()
+        if fm not in ("inherit", "off", "blacklist", "whitelist"):
+            raise PanelActionError("过滤模式只能是 继承全局 / 不过滤 / 黑名单 / 白名单")
+        if fm == "inherit":
+            rule.pop("filter_mode", None)
+        else:
+            rule["filter_mode"] = fm
+    if "filter_patterns" in body:
+        patterns = _clean_line_list(body.get("filter_patterns"))
+        if patterns:
+            rule["filter_patterns"] = patterns
+        else:
+            rule.pop("filter_patterns", None)
+    if "sender_filter_mode" in body:
+        sfm = str(body.get("sender_filter_mode") or "inherit").strip().lower()
+        if sfm not in ("inherit", "off", "blacklist", "whitelist"):
+            raise PanelActionError("用户名单模式只能是 继承全局 / 不过滤 / 黑名单 / 白名单")
+        if sfm == "inherit":
+            rule.pop("sender_filter_mode", None)
+        else:
+            rule["sender_filter_mode"] = sfm
+    if "sender_filter_list" in body:
+        entries = _clean_line_list(body.get("sender_filter_list"))
+        if entries:
+            rule["sender_filter_list"] = "\n".join(entries)
+        else:
+            rule.pop("sender_filter_list", None)
+    if "queue_max_size" in body:
+        try:
+            qmax = int(body.get("queue_max_size") or 0)
+        except (TypeError, ValueError):
+            raise PanelActionError("队列长度上限必须是整数（条）")
+        if qmax < 0 or qmax > 100000:
+            raise PanelActionError("队列长度上限需在 0–100000 条之间")
+        rule["queue_max_size"] = qmax
+    if "download_media_before_send" in body:
+        dmm = _tristate_value(body.get("download_media_before_send"))
+        if dmm == "inherit":
+            rule.pop("download_media_before_send", None)
+        else:
+            rule["download_media_before_send"] = dmm
+    if "at_nickname_lookup" in body:
+        anl = _tristate_value(body.get("at_nickname_lookup"))
+        if anl == "inherit":
+            rule.pop("at_nickname_lookup", None)
+        else:
+            rule["at_nickname_lookup"] = anl
+    if "use_proxy" in body:
+        rule["use_proxy"] = bool(body.get("use_proxy"))
+    if "proxy_url" in body:
+        proxy = str(body.get("proxy_url") or "").strip()
+        if proxy:
+            if len(proxy) > 500:
+                raise PanelActionError("代理地址过长")
+            rule["proxy_url"] = proxy
+        else:
+            rule.pop("proxy_url", None)
     if "content_types" in body:
         raw_ct = body.get("content_types")
         if raw_ct in (None, "", "inherit", "default", []):
@@ -621,6 +1040,21 @@ def _act_rule_quick_update(self, body: dict) -> str:
                 rule.pop("content_types", None)
             else:
                 rule["content_types"] = [k for k in CONTENT_TYPES if k in keys]
+    if "digest_content_types" in body:
+        raw_dct = body.get("digest_content_types")
+        if raw_dct in (None, "", "inherit", "default", [], ["inherit"]):
+            rule.pop("digest_content_types", None)
+        else:
+            digest_keys = _content_keys_from_raw(raw_dct)
+            if not digest_keys:
+                raise PanelActionError("未知的汇总内容类型")
+            rule["digest_content_types"] = digest_keys
+    if "digest_preserve_forward" in body:
+        dpf = _tristate_value(body.get("digest_preserve_forward"))
+        if dpf == "inherit":
+            rule.pop("digest_preserve_forward", None)
+        else:
+            rule["digest_preserve_forward"] = dpf
 
     mode = str(body.get("mode") or "").strip().lower()
     if mode:
@@ -675,6 +1109,8 @@ def _act_rule_quick_update(self, body: dict) -> str:
             tail = f"；旧汇总池的 {dropped} 条消息已丢弃"
         elif merged:
             tail = "；旧汇总池消息已并回对应汇总池"
+    if _digest_sync_rule_pools(self, rule):
+        tail += "；现有汇总池已按新周期 / 设置更新"
     return f"✅ 规则 #{idx + 1}（{self._rule_name(rule)}）已更新{tail}"
 
 
@@ -829,6 +1265,8 @@ def _act_records_clear(self) -> str:
 
 async def _dispatch_action(self, action: str, body: dict) -> str:
     """按动作名分派面板操作（写操作只接受这一份白名单，其余一律拒绝）。"""
+    if action == "settings_update":
+        return _act_settings_update(self, body)
     if action == "rule_add":
         return _act_rule_add(self, body)
     if action == "rule_toggle":
@@ -893,6 +1331,17 @@ async def _api_state(self) -> object:
         return error_response("读取面板状态失败，请查看插件日志", status_code=500)
 
 
+async def _api_settings(self) -> object:
+    """GET 全局设置页：字段结构、选项与当前值。"""
+    from astrbot.api.web import error_response, json_response
+
+    try:
+        return json_response(_global_settings_payload(self))
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 读取全局设置失败: {e}")
+        return error_response("读取全局设置失败，请查看插件日志", status_code=500)
+
+
 async def _api_records(self) -> object:
     """GET 转发记录：limit / status / keyword 查询参数全部可选。"""
     from astrbot.api.web import error_response, json_response, request
@@ -904,15 +1353,162 @@ async def _api_records(self) -> object:
         if status not in ("", "pending", "queued", "pooled", "sent", "failed"):
             return error_response("status 参数不合法", status_code=400)
         records = _track_records(self, limit=limit, status=status, keyword=keyword)
+        safe_records = []
+        label_cache: dict[str, tuple[str, str]] = {}
+        rules = list(self.config.get("rules", []))
+        for record in records:
+            item = dict(record)
+            rule_key = str(record.get("rule_key") or "")
+            cur_label, cur_name = "", ""
+            if rule_key:
+                if rule_key not in label_cache:
+                    label_cache[rule_key] = _rule_label_for_key(self, rule_key)
+                cur_label, cur_name = label_cache[rule_key]
+            if not cur_label:
+                # 旧版记录没存 rule_key，或规则补了 rule_id 后旧键对不上：
+                # 按原编号 + 目标反查现行规则，尽量归到同一个池
+                label_raw = str(record.get("rule_label") or "")
+                target = str(record.get("target") or "")
+                idx = 0
+                if label_raw.startswith("#"):
+                    try:
+                        idx = int(label_raw[1:])
+                    except ValueError:
+                        idx = 0
+                if 0 < idx <= len(rules) and isinstance(rules[idx - 1], dict):
+                    candidate = rules[idx - 1]
+                    if target and target in self._umo_list(candidate, "target_umo"):
+                        rule_key = self._rule_key(candidate)
+                        item["rule_key"] = rule_key
+                        if rule_key not in label_cache:
+                            label_cache[rule_key] = _rule_label_for_key(self, rule_key)
+                        cur_label, cur_name = label_cache[rule_key]
+            if cur_label:
+                item["rule_label"] = cur_label
+            if cur_name:
+                item["rule_name"] = cur_name
+            # 与定时汇总池同一套分组口径：规则标识 + 目标会话
+            item["pool_key"] = (
+                f"{rule_key or item.get('rule_label') or ''}=>{item.get('target') or ''}"
+            )
+            media = record.get("media") or []
+            # 本地路径 / 远程 URL 不出现在接口里，只给前端索引与类别，内容走 /panel/media
+            item["media"] = [
+                {
+                    "index": idx,
+                    "kind": str(m.get("kind") or "file"),
+                    "name": str(m.get("name") or ""),
+                }
+                for idx, m in enumerate(media)
+                if isinstance(m, dict)
+            ]
+            safe_records.append(item)
         return json_response({
-            "records": records,
+            "records": safe_records,
             "stats": _track_stats(self),
-            "umo_info": await _umo_info_map(self, _records_umos(records)),
+            "umo_info": await _umo_info_map(self, _records_umos(safe_records)),
             "server_time": time.time(),
         })
     except Exception as e:
         logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 读取转发记录失败: {e}")
         return error_response("读取转发记录失败，请查看插件日志", status_code=500)
+
+
+async def _media_payload(desc: dict) -> dict:
+    """把一条媒体线索变成预览响应（base64 data URL / 远程 URL / 占位标记）。"""
+    kind = str(desc.get("kind") or "file")
+    path = str(desc.get("path") or "").strip()
+    if path:
+        file_path = Path(path)
+        try:
+            if file_path.is_file():
+                size = file_path.stat().st_size
+                if size <= 0:
+                    return {"ok": False, "kind": kind, "unavailable": True}
+                limit = (
+                    _PANEL_VIDEO_INLINE_MAX_BYTES
+                    if kind == "video"
+                    else _PANEL_MEDIA_INLINE_MAX_BYTES
+                )
+                if size > limit:
+                    return {"ok": False, "kind": kind, "too_large": True, "size": size}
+                data = await asyncio.to_thread(file_path.read_bytes)
+                mime, _ = mimetypes.guess_type(str(file_path))
+                if not mime:
+                    mime = {
+                        "image": "image/jpeg",
+                        "video": "video/mp4",
+                        "record": "audio/mpeg",
+                    }.get(kind, "application/octet-stream")
+                encoded = base64.b64encode(data).decode("ascii")
+                return {
+                    "ok": True,
+                    "kind": kind,
+                    "mime": mime,
+                    "data_url": f"data:{mime};base64,{encoded}",
+                }
+        except OSError as e:
+            logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取面板媒体失败（{path}）：{e}")
+    url = str(desc.get("url") or "").strip()
+    if url.startswith(("http://", "https://")):
+        return {"ok": True, "kind": kind, "url": url}
+    return {"ok": False, "kind": kind, "unavailable": True}
+
+
+async def _api_media(self) -> object:
+    """GET 面板媒体预览：支持转发记录、汇总池条目、发送队列条目三种来源。
+
+    - `record=<id>&index=<i>`：转发记录里的媒体；
+    - `pool=<池 key>&uid=<条目 uid>&index=<i>`：汇总池里待发消息的媒体；
+    - `queue=<规则 key>&uid=<条目 uid>&index=<i>`：发送队列里待发消息的媒体。
+    路径 / URL 只取服务端自己保存的线索，不接受前端传路径。"""
+    from astrbot.api.web import error_response, json_response, request
+
+    try:
+        query = request.query
+        index = _parse_int(query.get("index"), -1, -1, 40)
+        record_raw = query.get("record")
+        pool_key = str(query.get("pool") or "")
+        queue_key = str(query.get("queue") or "")
+        uid = str(query.get("uid") or "")
+        descriptor = None
+        if record_raw not in (None, ""):
+            record_id = _parse_int(record_raw, 0, 0, 2_000_000_000)
+            record = None
+            for item in _track_state(self)["records"]:
+                if isinstance(item, dict) and int(item.get("id") or 0) == record_id:
+                    record = item
+                    break
+            if record is None:
+                return error_response("记录不存在", status_code=404)
+            media = record.get("media") or []
+            if 0 <= index < len(media) and isinstance(media[index], dict):
+                descriptor = media[index]
+        elif pool_key and uid:
+            pool = _digest_pools(self).get(pool_key)
+            if isinstance(pool, dict):
+                for item in pool.get("items") or ():
+                    if isinstance(item, dict) and str(item.get("uid") or "") == uid:
+                        media = _chain_media(item.get("chain") or [])
+                        if 0 <= index < len(media):
+                            descriptor = media[index]
+                        break
+        elif queue_key and uid:
+            found = _queue_find_item(self, uid)
+            if found is not None:
+                item = found[3]
+                chain = item.get("sanitized_chain") or getattr(item.get("result"), "chain", None) or []
+                media = _chain_media(chain)
+                if 0 <= index < len(media):
+                    descriptor = media[index]
+        else:
+            return error_response("缺少媒体定位参数", status_code=400)
+        if descriptor is None:
+            return error_response("媒体不存在", status_code=404)
+        return json_response(await _media_payload(descriptor))
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 读取面板媒体异常: {e}")
+        return error_response("读取媒体失败，请查看插件日志", status_code=500)
 
 
 async def _api_action(self) -> object:
@@ -947,5 +1543,7 @@ def _register_view_apis(self) -> None:
         return
     base = f"/{_PLUGIN_NAME}"
     register(f"{base}/panel/state", self.api_panel_state, ["GET"], "转发面板：规则 / 队列 / 汇总池状态")
+    register(f"{base}/panel/settings", self.api_panel_settings, ["GET"], "转发面板：全局设置")
     register(f"{base}/panel/records", self.api_panel_records, ["GET"], "转发面板：最近转发记录")
+    register(f"{base}/panel/media", self.api_panel_media, ["GET"], "转发面板：记录里的媒体预览")
     register(f"{base}/panel/action", self.api_panel_action, ["POST"], "转发面板：规则与队列操作")

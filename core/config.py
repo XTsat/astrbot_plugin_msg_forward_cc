@@ -1,3 +1,4 @@
+import secrets
 import time
 from datetime import datetime, timedelta
 
@@ -446,6 +447,29 @@ def _queue_interval_for(self, rule: dict) -> int:
         return int(val) if val else 0
     except (TypeError, ValueError):
         return 0
+
+
+def _ensure_rule_ids(self) -> bool:
+    """给配置里缺少稳定标识的规则补上 rule_id（只在内存/配置里生成，随配置保存）。
+
+    规则标识不能再只由「来源=>目标」派生：两条来源 / 目标相同但设置不同的规则会
+    撞成同一个键，汇总池和队列桶会混在一起（比如一条 30 分钟、一条 60 分钟）。
+    补上 rule_id 后 `_rule_key` 会带上它，规则改名 / 排序 / 编辑都不会撞键。"""
+    rules = self.config.get("rules")
+    if not isinstance(rules, list):
+        return False
+    changed = False
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        if not str(rule.get("rule_id") or "").strip():
+            rule["rule_id"] = secrets.token_hex(4)
+            changed = True
+    if changed:
+        save = getattr(self.config, "save_config", None)
+        if callable(save):
+            save()
+    return changed
 
 
 def _cooldown_for(self, rule: dict) -> int:

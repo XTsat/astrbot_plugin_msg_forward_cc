@@ -14,7 +14,7 @@ from ..domain.constants import (
     _SEND_TIMEOUT_RETRY_DELAY,
 )
 from .serialize import _deserialize_chain, _serialize_chain
-from .tracker import _chain_summary, _rule_label_for_key, _track_forward, _track_mark
+from .tracker import _chain_media, _chain_summary, _rule_label_for_key, _track_forward, _track_mark
 from .forward import _expand_forward_components, _native_forward_message_id, _onebot_bot_of
 from ..utils.media import _get_media_cache_dir, _local_media_path_of, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
 from .chain import _sanitize_at_chain_for_target, _textify_at_chain
@@ -523,7 +523,7 @@ def _clear_queue_now(self) -> tuple[int, int | None]:
 def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
                   sanitized_chain, header_text: str, has_media: bool,
                   use_proxy: bool, proxy_url, rule_key: str = "", rule_label: str = "",
-                  rule_name: str = "", source_umo: str = "",
+                  rule_name: str = "", source_umo: str = "", trace_id: str = "",
                   native_forward: dict | None = None,
                   card_rebuilt_chain: list | None = None,
                   arrived_at: float | None = None, batch: str = ""):
@@ -550,8 +550,8 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
         )
         _track_forward(
             self, status="failed", via="queue",
-            summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain),
-            source=source_umo, target=target, rule_label=rule_label, rule_name=rule_name,
+            summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain), media=_chain_media(getattr(result, "chain", None) or sanitized_chain),
+            source=source_umo, target=target, trace_id=trace_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
             detail="发送队列已满（总上限），消息被丢弃",
         )
         return
@@ -566,7 +566,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             )
             _track_forward(
                 self, status="failed", via="queue",
-                summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain),
+                summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain), media=_chain_media(getattr(result, "chain", None) or sanitized_chain),
                 source=source_umo, target=target, rule_label=rule_label,
                 rule_name=rule_name, detail="该规则队列已满，消息被丢弃",
             )
@@ -614,6 +614,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
         "rule_label": label,
         "rule_name": name,
         "source_umo": source_umo,
+        "trace_id": trace_id,
         # 所属批次（同一条源消息的多个目标相同；空=单独成批）
         "batch": batch,
         # 原生转发快路径所需的信息（协议端实例 ID + 源消息 ID）；
@@ -631,8 +632,8 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
     # 入队即记一条「已入队」：面板据此看到消息在排队，worker 发出后再记「已发送」
     _track_forward(
         self, status="queued", via="queue",
-        summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain),
-        source=source_umo, target=target, rule_label=label, rule_name=name,
+        summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain), media=_chain_media(getattr(result, "chain", None) or sanitized_chain),
+        source=source_umo, target=target, trace_id=trace_id, rule_key=rule_key, rule_label=label, rule_name=name,
         key=f"q:{uid}",
     )
     # 持久化：入队即写盘（序列化链组件），发送成功后由 worker 按 uid 移除
@@ -651,6 +652,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             "rule_label": label,
             "rule_name": name,
             "source_umo": source_umo,
+            "trace_id": trace_id,
             "batch": batch,
             "native_forward": native_forward or {},
             "card_rebuilt_chain": _serialize_chain(card_rebuilt_chain)
@@ -894,6 +896,7 @@ def _restore_persisted_queue(self):
                 "rule_label": str(it.get("rule_label") or ""),
                 "rule_name": str(it.get("rule_name") or ""),
                 "source_umo": str(it.get("source_umo") or ""),
+                "trace_id": str(it.get("trace_id") or ""),
                 # 恢复批次：同一条源消息的多个目标重启后仍然一起发出
                 "batch": str(it.get("batch") or "") if self._queue_batch_targets() else "",
                 "native_forward": it.get("native_forward") or {},
@@ -1150,14 +1153,19 @@ async def _send_queued_item(self, item: dict):
         rule_label, fallback_name = _rule_label_for_key(self, str(item.get("rule_key") or ""))
         rule_name = rule_name or fallback_name
     source_umo = str(item.get("source_umo") or "")
-    summary = _chain_summary(item.get("sanitized_chain") or getattr(result, "chain", None) or [])
+    track_trace_id = str(item.get("trace_id") or "")
+    track_rule_key = str(item.get("rule_key") or "")
+    track_chain = item.get("sanitized_chain") or getattr(result, "chain", None) or []
+    summary = _chain_summary(track_chain)
+    media_items = _chain_media(track_chain)
     track_key = f"q:{uid}" if uid else ""
 
     def _track(status: str, detail: str = "", via: str = "queue") -> None:
         _track_forward(
             self, status=status, via=via, summary=summary, source=source_umo,
-            target=target, rule_label=rule_label, rule_name=rule_name, detail=detail,
-            key=track_key,
+            target=target, trace_id=track_trace_id, rule_key=track_rule_key,
+            rule_label=rule_label, rule_name=rule_name, detail=detail,
+            key=track_key, media=media_items,
         )
 
     # 原生转发快路径（配置 forward_native_relay）：入队时若记下了协议端实例与源

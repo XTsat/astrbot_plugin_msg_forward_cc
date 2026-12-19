@@ -1,3 +1,4 @@
+import secrets
 import time
 
 from astrbot.api import logger
@@ -95,6 +96,7 @@ def _add_rule(self, source_umo: str, target_umo: str, hide_header: bool) -> int:
     rules = list(self.config.get("rules", []))
     rules.append({
         "__template_key": "rule",
+        "rule_id": secrets.token_hex(4),
         "remark": f"规则 #{len(rules) + 1}",
         "source_umo": source_umo,
         "target_umo": target_umo,

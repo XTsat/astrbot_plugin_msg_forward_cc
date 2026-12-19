@@ -32,7 +32,7 @@ const TYPE_FALLBACK = {
 
 const state = {
   bridge: null,
-  tab: "records",
+  tab: "graph",
   stats: null,
   rules: [],
   queue: null,
@@ -41,13 +41,23 @@ const state = {
   umoInfo: {},
   contentCatalog: [],
   defaultContentTypes: [],
+  defaultCooldown: 0,
+  settingsData: null,
   graphPositions: {},
   graphView: { scale: 1, tx: 0, ty: 0 },
+  graphContentWidth: 0,
+  graphContentHeight: 0,
+  graphViewTouched: false,
+  graphFitPending: false,
   graphSelected: null,
   graphGroups: [],
   graphEditMode: "direct",
   graphDrag: null,
   graphPan: null,
+  mediaObservers: new Map(),
+  recordSignature: "",
+  collapsedRecordPools: new Set(),
+  mediaCache: new Map(),
   recordStatus: "all",
   recordKeyword: "",
   recordRequest: 0,
@@ -74,7 +84,6 @@ const els = {
   graphNodes: document.getElementById("graph-nodes"),
   graphViewport: document.getElementById("graph-viewport"),
   graphZoomLabel: document.getElementById("graph-zoom-label"),
-  btnGraphResetView: document.getElementById("btn-graph-reset-view"),
   graphLayout: document.getElementById("graph-layout"),
   graphEditor: document.getElementById("graph-editor"),
   graphEditorEmpty: document.getElementById("graph-editor-empty"),
@@ -89,12 +98,27 @@ const els = {
   graphEnabled: document.getElementById("graph-enabled"),
   graphHideHeader: document.getElementById("graph-hide-header"),
   graphRemark: document.getElementById("graph-remark"),
-  graphTargets: document.getElementById("graph-targets"),
   graphContentHint: document.getElementById("graph-content-hint"),
   graphContentTypes: document.getElementById("graph-content-types"),
   graphContentInherit: document.getElementById("graph-content-inherit"),
   graphModeChips: document.getElementById("graph-mode-chips"),
   graphQueueField: document.getElementById("graph-queue-field"),
+  graphCooldown: document.getElementById("graph-cooldown"),
+  graphCooldownHint: document.getElementById("graph-cooldown-hint"),
+  graphFilterMode: document.getElementById("graph-filter-mode"),
+  graphFilterPatterns: document.getElementById("graph-filter-patterns"),
+  graphSenderFilterMode: document.getElementById("graph-sender-filter-mode"),
+  graphSenderFilterList: document.getElementById("graph-sender-filter-list"),
+  graphQueueMaxField: document.getElementById("graph-queue-max-field"),
+  graphQueueMax: document.getElementById("graph-queue-max"),
+  graphDownloadMedia: document.getElementById("graph-download-media"),
+  graphAtLookup: document.getElementById("graph-at-lookup"),
+  graphUseProxy: document.getElementById("graph-use-proxy"),
+  graphProxyUrl: document.getElementById("graph-proxy-url"),
+  graphDigestPreserveField: document.getElementById("graph-digest-preserve-field"),
+  graphDigestPreserve: document.getElementById("graph-digest-preserve"),
+  graphDigestContentField: document.getElementById("graph-digest-content-field"),
+  graphDigestContentTypes: document.getElementById("graph-digest-content-types"),
   graphQueueInterval: document.getElementById("graph-queue-interval"),
   graphDigestField: document.getElementById("graph-digest-field"),
   graphDigestMinutes: document.getElementById("graph-digest-minutes"),
@@ -103,7 +127,6 @@ const els = {
   graphAlsoField: document.getElementById("graph-also-field"),
   graphDigestAlso: document.getElementById("graph-digest-also"),
   graphDuplicate: document.getElementById("graph-duplicate"),
-  graphEditorCancel: document.getElementById("graph-editor-cancel"),
   graphSourcePanel: document.getElementById("graph-source-panel"),
   graphSourceUmos: document.getElementById("graph-source-umos"),
   graphSourceHint: document.getElementById("graph-source-hint"),
@@ -133,7 +156,13 @@ const els = {
   btnDigestClear: document.getElementById("btn-digest-clear"),
   digestPools: document.getElementById("digest-pools"),
   digestEmpty: document.getElementById("digest-empty"),
+  settingsGroups: document.getElementById("settings-groups"),
+  settingsEmpty: document.getElementById("settings-empty"),
+  btnSettingsSave: document.getElementById("btn-settings-save"),
   toast: document.getElementById("toast"),
+  mediaModal: document.getElementById("media-modal"),
+  mediaModalBody: document.getElementById("media-modal-body"),
+  mediaModalClose: document.getElementById("media-modal-close"),
   modal: document.getElementById("modal"),
   modalTitle: document.getElementById("modal-title"),
   modalDesc: document.getElementById("modal-desc"),
@@ -293,10 +322,13 @@ function umoChip(umo) {
   const typeLabel = info.message_type_label || TYPE_FALLBACK[info.message_type] || info.message_type || "未知";
   const isPrivate = /私聊|private|friend/i.test(`${info.message_type || ""} ${typeLabel}`);
   const title = name ? `${raw}\n群名 / 昵称：${name}` : raw;
-  const platformLabel = info.platform_label || info.platform || "unknown";
+  const platformLabel = String(info.platform_label || info.platform || "").trim();
+  const platformHtml = platformLabel && platformLabel !== "默认" && platformLabel !== "default"
+    ? `<span class="umo-platform">${escapeHtml(platformLabel)}</span>`
+    : "";
   return (
     `<span class="umo${isPrivate ? " umo-private" : ""}" title="${escapeHtml(title)}">` +
-    `<span class="umo-platform">${escapeHtml(platformLabel)}</span>` +
+    platformHtml +
     `<span class="umo-type">${escapeHtml(typeLabel)}</span>` +
     `<span class="umo-name">${escapeHtml(label)}</span>` +
     `${idPart}</span>`
@@ -375,6 +407,7 @@ async function loadState(options = {}) {
     state.defaultContentTypes = Array.isArray(data.default_content_types_keys)
       ? data.default_content_types_keys
       : [];
+    state.defaultCooldown = Number(data.default_cooldown || 0);
     state.umoInfo = { ...state.umoInfo, ...(data.umo_info || {}) };
     updateStatusPill();
     renderState();
@@ -387,7 +420,7 @@ async function loadState(options = {}) {
 async function loadRecords(options = {}) {
   const requestSeq = ++state.recordRequest;
   try {
-    const params = { limit: 200 };
+    const params = { limit: 500 };
     if (state.recordStatus !== "all") params.status = state.recordStatus;
     if (state.recordKeyword) params.keyword = state.recordKeyword;
     const data = await apiGet("panel/records", params);
@@ -463,15 +496,15 @@ function renderStats() {
       tone: stats.digest_pending > 0 ? "info" : "",
     },
     {
-      label: "本次运行已发送",
+      label: "累计已发送",
       value: String(stats.sent ?? 0),
-      sub: "直接 / 原生 / 队列 / 汇总",
+      sub: "历史累计（含已滚出的记录）",
       tone: "ok",
     },
     {
-      label: "本次运行失败",
+      label: "累计失败",
       value: String(stats.failed ?? 0),
-      sub: stats.failed > 0 ? "点「失败」筛选查看" : "暂无失败",
+      sub: stats.failed > 0 ? "历史累计 · 点「失败」筛选查看" : "历史累计 · 暂无失败",
       tone: stats.failed > 0 ? "bad" : "",
     },
   ];
@@ -487,44 +520,256 @@ function statusBadge(status) {
   return badge(meta.text, meta.cls);
 }
 
-function renderRecords() {
-  const rows = state.records;
-  els.recordEmpty.hidden = rows.length > 0;
-  els.recordList.hidden = rows.length === 0;
-  setCount(els.tabRecordsCount, rows.length);
-  if (rows.length === 0) {
-    els.recordList.innerHTML = "";
-    return;
+function groupRecordsByMessage(rows) {
+  const map = new Map();
+  for (const rec of rows) {
+    const key = rec.trace_id || `solo:${rec.id}`;
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        source: rec.source || "",
+        summary: rec.summary || "",
+        records: [],
+        rules: new Map(),
+        media: [],
+        mediaRecordId: null,
+        lastTs: 0,
+      };
+      map.set(key, group);
+    }
+    if (!group.source && rec.source) group.source = rec.source;
+    if (!group.summary && rec.summary) group.summary = rec.summary;
+    if (rec.rule_label || rec.rule_name) {
+      group.rules.set(rec.rule_label || "", rec.rule_name || "");
+    }
+    if (!group.mediaRecordId && Array.isArray(rec.media) && rec.media.length) {
+      group.media = rec.media;
+      group.mediaRecordId = rec.id;
+    }
+    if ((rec.ts || 0) > group.lastTs) group.lastTs = rec.ts || 0;
+    group.records.push(rec);
   }
-  els.recordList.innerHTML = rows.map(recordRow).join("");
+  return Array.from(map.values()).sort((a, b) => b.lastTs - a.lastTs);
 }
 
-function recordRow(rec) {
+function recordOutcomeRow(rec, showRule) {
   const status = String(rec.status || "");
-  const ruleParts = [];
-  if (rec.rule_label) ruleParts.push(`<span class="rule-id">${escapeHtml(rec.rule_label)}</span>`);
-  if (rec.rule_name) ruleParts.push(`<span>${escapeHtml(rec.rule_name)}</span>`);
-  const ruleHtml = ruleParts.length ? `<span class="record-rule">${ruleParts.join("")}</span>` : "";
   const detail = rec.detail
     ? `<span class="record-detail">${escapeHtml(rec.detail)}</span>`
     : "";
   const viaText = VIA_TEXT[rec.via] || rec.via || "—";
-  const summary = rec.summary || "（无摘要）";
+  const ruleText = [rec.rule_label, rec.rule_name].filter(Boolean).join(" ");
+  const ruleHtml = showRule && ruleText
+    ? `<span class="record-outcome-rule">${escapeHtml(ruleText)}</span>`
+    : "";
   return `
-    <li class="record ${escapeHtml(status)}">
-      <div class="record-head">
-        <span class="record-time">${escapeHtml(formatTs(rec.ts))}</span>
-        ${statusBadge(status)}
-        <span class="tag">${escapeHtml(viaText)}</span>
-        ${ruleHtml}
-      </div>
-      <div class="record-route">
-        ${umoStack([rec.source])}
-        <span class="route-arrow" aria-hidden="true">→</span>
-        ${umoStack([rec.target])}
-      </div>
-      <div class="record-summary">${escapeHtml(summary)}${detail}</div>
+    <li class="record-outcome ${escapeHtml(status)}">
+      <span class="route-arrow" aria-hidden="true">→</span>
+      ${umoStack([rec.target])}
+      ${statusBadge(status)}
+      <span class="tag">${escapeHtml(viaText)}</span>
+      ${ruleHtml}
+      ${detail}
+      <span class="spacer"></span>
+      <span class="record-time">${escapeHtml(formatTs(rec.ts))}</span>
     </li>`;
+}
+
+function recordMessageCard(group) {
+  const collapsed = state.collapsedRecordPools.has(group.key);
+  const total = group.records.length;
+  const sent = group.records.filter((rec) => rec.status === "sent").length;
+  const failed = group.records.filter((rec) => rec.status === "failed").length;
+  const pending = total - sent - failed;
+  const statParts = [`${total} 个目标`];
+  if (sent) statParts.push(`成功 ${sent}`);
+  if (failed) statParts.push(`失败 ${failed}`);
+  if (pending) statParts.push(`待发 ${pending}`);
+  const ruleBadges = Array.from(group.rules.entries()).map(([label, name]) => {
+    const parts = [];
+    if (label) parts.push(`<span class="rule-id">${escapeHtml(label)}</span>`);
+    if (name) parts.push(`<span>${escapeHtml(name)}</span>`);
+    return parts.length ? `<span class="record-message-rule">${parts.join("")}</span>` : "";
+  }).filter(Boolean).join("");
+  const multiRules = group.rules.size > 1;
+  const mediaHtml = group.mediaRecordId && group.media.length
+    ? mediaItemsHtml(group.media, { record: group.mediaRecordId })
+    : "";
+  return `
+    <li class="record-message${collapsed ? " is-collapsed" : ""}">
+      <div class="record-message-head">
+        <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
+        <span class="record-message-rules">${ruleBadges || '<span class="muted">未匹配规则</span>'}</span>
+        <span class="spacer"></span>
+        <span class="hint">${escapeHtml(statParts.join(" · "))}</span>
+        <button class="small ghost" type="button" data-act="records-pool-toggle" data-pool-key="${escapeHtml(group.key)}">${collapsed ? "展开" : "收起"}</button>
+      </div>
+      <div class="record-message-source">
+        <span class="route-side-label">来源</span>
+        ${umoStack([group.source])}
+      </div>
+      <div class="record-message-summary">${escapeHtml(group.summary || "（无摘要）")}</div>
+      ${mediaHtml}
+      <ul class="record-outcomes">
+        ${group.records.map((rec) => recordOutcomeRow(rec, multiRules)).join("")}
+      </ul>
+    </li>`;
+}
+
+function renderRecords() {
+  const rows = state.records;
+  setCount(els.tabRecordsCount, rows.length);
+  const signature = `${JSON.stringify(rows)}|${Array.from(state.collapsedRecordPools).join(",")}`;
+  if (signature === state.recordSignature) return; // 数据没变就不重建 DOM，避免图片每 4 秒闪一下
+  state.recordSignature = signature;
+  els.recordEmpty.hidden = rows.length > 0;
+  els.recordList.hidden = rows.length === 0;
+  if (rows.length === 0) {
+    els.recordList.innerHTML = "";
+    observeRecordMedia(els.recordList);
+    return;
+  }
+  const groups = groupRecordsByMessage(rows);
+  els.recordList.innerHTML = groups.map(recordMessageCard).join("");
+  observeRecordMedia(els.recordList);
+}
+
+const MEDIA_KIND_LABEL = { image: "图片", video: "视频", record: "语音", file: "文件" };
+
+function mediaKindLabel(kind) {
+  return MEDIA_KIND_LABEL[kind] || "媒体";
+}
+
+function mediaPlaceholder(text) {
+  const span = document.createElement("span");
+  span.className = "media-placeholder";
+  span.textContent = text;
+  return span;
+}
+
+function renderRecordMedia(el, data) {
+  const kind = (data && data.kind) || el.dataset.mediaKind || "file";
+  const label = mediaKindLabel(kind);
+  if (!data || data.ok === false) {
+    if (data && data.too_large) {
+      const size = data.size ? `（${(Number(data.size) / 1024 / 1024).toFixed(1)} MB）` : "";
+      el.replaceChildren(mediaPlaceholder(`${label}过大${size}，无法预览`));
+    } else if (data && data.unavailable) {
+      el.replaceChildren(mediaPlaceholder(`${label}已不可用`));
+    } else {
+      el.replaceChildren(mediaPlaceholder(`${label}无法加载`));
+    }
+    el.classList.add("is-loaded");
+    return;
+  }
+  const src = data.data_url || data.url || "";
+  if (!src) {
+    el.replaceChildren(mediaPlaceholder(`${label}不可用`));
+    el.classList.add("is-loaded");
+    return;
+  }
+  let node;
+  if (kind === "image") {
+    node = document.createElement("img");
+    node.alt = "图片预览";
+    node.loading = "lazy";
+    node.title = "点击放大";
+    node.classList.add("media-zoomable");
+    node.addEventListener("click", () => openMediaModal(src, "image"));
+  } else if (kind === "video") {
+    node = document.createElement("video");
+    node.controls = true;
+    node.preload = "metadata";
+    node.playsInline = true;
+  } else if (kind === "record") {
+    node = document.createElement("audio");
+    node.controls = true;
+    node.preload = "metadata";
+  } else {
+    node = null;
+  }
+  if (!node) {
+    el.replaceChildren(mediaPlaceholder(data.name || label));
+    el.classList.add("is-loaded");
+    return;
+  }
+  node.src = src;
+  node.addEventListener("error", () => {
+    el.replaceChildren(mediaPlaceholder(`${label}无法加载`));
+  }, { once: true });
+  el.replaceChildren(node);
+  el.classList.add("is-loaded");
+}
+
+function mediaRequestParams(el) {
+  const index = el.dataset.mediaIndex || "";
+  if (el.dataset.mediaRecord) return { record: el.dataset.mediaRecord, index };
+  if (el.dataset.mediaPool) return { pool: el.dataset.mediaPool, uid: el.dataset.mediaUid || "", index };
+  if (el.dataset.mediaQueue) return { queue: el.dataset.mediaQueue, uid: el.dataset.mediaUid || "", index };
+  return { record: "0", index: "-1" };
+}
+
+function mediaCacheKey(el) {
+  const index = el.dataset.mediaIndex || "";
+  if (el.dataset.mediaRecord) return `r:${el.dataset.mediaRecord}:${index}`;
+  if (el.dataset.mediaPool) return `p:${el.dataset.mediaPool}:${el.dataset.mediaUid || ""}:${index}`;
+  if (el.dataset.mediaQueue) return `q:${el.dataset.mediaQueue}:${el.dataset.mediaUid || ""}:${index}`;
+  return `x:${index}`;
+}
+
+async function loadRecordMedia(el) {
+  if (el.classList.contains("is-loaded") || el.dataset.loading === "1") return;
+  const cacheKey = mediaCacheKey(el);
+  if (state.mediaCache.has(cacheKey)) {
+    renderRecordMedia(el, state.mediaCache.get(cacheKey));
+    return;
+  }
+  el.dataset.loading = "1";
+  try {
+    const data = await apiGet("panel/media", mediaRequestParams(el));
+    state.mediaCache.set(cacheKey, data);
+    renderRecordMedia(el, data);
+  } catch (error) {
+    el.replaceChildren(mediaPlaceholder(`${mediaKindLabel(el.dataset.mediaKind)}加载失败`));
+    el.classList.add("is-loaded");
+  } finally {
+    el.dataset.loading = "";
+  }
+}
+
+function observeRecordMedia(root = els.recordList) {
+  if (!root) return;
+  const previous = state.mediaObservers.get(root);
+  if (previous) {
+    previous.disconnect();
+    state.mediaObservers.delete(root);
+  }
+  const items = Array.from(root.querySelectorAll(".record-media-item:not(.is-loaded):not(.media-video-trigger)"));
+  if (items.length === 0) return;
+  const pending = [];
+  for (const el of items) {
+    const cacheKey = mediaCacheKey(el);
+    if (state.mediaCache.has(cacheKey)) {
+      renderRecordMedia(el, state.mediaCache.get(cacheKey));
+    } else {
+      pending.push(el);
+    }
+  }
+  if (pending.length === 0) return;
+  if (typeof IntersectionObserver === "undefined") {
+    for (const el of pending) loadRecordMedia(el);
+    return;
+  }
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      loadRecordMedia(entry.target);
+    }
+  }, { rootMargin: "160px" });
+  state.mediaObservers.set(root, observer);
+  for (const el of pending) observer.observe(el);
 }
 
 /* ---- 渲染：规则 ---- */
@@ -581,11 +826,35 @@ function groupQueueEntries(entries) {
   return Array.from(groups.values());
 }
 
+function mediaItemHtml(attrs, item) {
+  const attrText = Object.entries(attrs)
+    .map(([key, value]) => `data-media-${escapeHtml(key)}="${escapeHtml(value)}"`)
+    .join(" ");
+  const kind = item.kind || "file";
+  const common = `${attrText} data-media-index="${escapeHtml(item.index)}" data-media-kind="${escapeHtml(kind)}"`;
+  if (kind === "video") {
+    return `<button type="button" class="record-media-item media-video-trigger" ${common} title="点击播放视频">
+      <span class="media-play" aria-hidden="true">▶</span><span>点击播放视频</span>
+    </button>`;
+  }
+  return `<div class="record-media-item" ${common}>${mediaPlaceholder(mediaKindLabel(kind))}</div>`;
+}
+
+function mediaItemsHtml(items, attrs) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return "";
+  return `<div class="record-media">${list.map((item) => mediaItemHtml(attrs, item)).join("")}</div>`;
+}
+
 function queueItemRow(entry) {
   const tags = [];
   if (entry.interval > 0) tags.push(badge(`间隔 ${entry.interval}s`, "warn"));
   if (entry.due_in > 0) tags.push(badge(`约 ${entry.due_in} 秒后`, "info"));
   if (entry.native) tags.push(badge("待原生转发", "info"));
+  const mediaHtml = mediaItemsHtml(entry.media, {
+    queue: entry.rule_key || "",
+    uid: entry.uid || "",
+  });
   return `
     <li class="item sub-item queue-item" data-drag-id="${escapeHtml(entry.uid || "")}">
       <span class="drag-handle" draggable="true" title="拖动调整发送顺序" aria-label="拖动调整发送顺序">⋮⋮</span>
@@ -596,6 +865,7 @@ function queueItemRow(entry) {
           ${tags.join("")}
         </div>
         <div class="item-meta">${escapeHtml(entry.summary || "（无摘要）")}</div>
+        ${mediaHtml}
       </div>
       <button class="small ghost danger" type="button" data-act="queue-item-delete" data-uid="${escapeHtml(entry.uid || "")}">删除</button>
     </li>`;
@@ -649,6 +919,7 @@ function renderQueue() {
   els.queueEntries.hidden = entries.length === 0;
   if (entries.length === 0) {
     els.queueEntries.innerHTML = "";
+    observeRecordMedia(els.queueEntries);
     return;
   }
   const groups = groupQueueEntries(entries);
@@ -663,12 +934,17 @@ function renderQueue() {
         ${group.items.map(queueItemRow).join("")}
       </ul>
     </li>`).join("");
+  observeRecordMedia(els.queueEntries);
 }
 
 /* ---- 渲染：定时汇总 ---- */
 
 function poolItemRow(pool, item) {
   const sender = item.sender_name ? ` · ${item.sender_name}` : "";
+  const mediaHtml = mediaItemsHtml(item.media, {
+    pool: pool.key || "",
+    uid: item.uid || "",
+  });
   return `
     <li class="item sub-item pool-item" data-drag-id="${escapeHtml(item.uid || "")}">
       <span class="drag-handle" draggable="true" title="拖动调整汇总顺序" aria-label="拖动调整汇总顺序">⋮⋮</span>
@@ -679,6 +955,7 @@ function poolItemRow(pool, item) {
           <span class="record-time">${escapeHtml(formatTs(item.ts))}${escapeHtml(sender)}</span>
         </div>
         <div class="item-meta">${escapeHtml(item.summary || "（无摘要）")}</div>
+        ${mediaHtml}
       </div>
       <button class="small ghost danger" type="button" data-act="digest-item-delete" data-pool="${escapeHtml(pool.key)}" data-uid="${escapeHtml(item.uid || "")}">删除</button>
     </li>`;
@@ -718,6 +995,7 @@ function renderDigest() {
   els.digestPools.hidden = pools.length === 0;
   if (pools.length === 0) {
     els.digestPools.innerHTML = "";
+    observeRecordMedia(els.digestPools);
     return;
   }
   els.digestPools.innerHTML = pools.map((pool) => {
@@ -761,16 +1039,18 @@ function renderDigest() {
         ${itemsHtml}
       </li>`;
   }).join("");
+  observeRecordMedia(els.digestPools);
 }
 
 /* ---- 渲染：节点图 ---- */
 
-const GRAPH_SOURCE_X = 40;
-const GRAPH_RULE_X = 480;
-const GRAPH_TOP = 40;
+const GRAPH_SOURCE_X = 28;
+const GRAPH_RULE_X = 420;
+const GRAPH_TOP = 24;
 const GRAPH_RULE_GAP = 200;
-const GRAPH_GROUP_GAP = 64;
-const GRAPH_MIN_SCALE = 0.35;
+const GRAPH_RULE_COL_GAP = 36;
+const GRAPH_GROUP_GAP = 48;
+const GRAPH_MIN_SCALE = 0.12;
 const GRAPH_MAX_SCALE = 2.4;
 const GRAPH_WHEEL_ZOOM_SPEED = 0.0015;
 
@@ -813,14 +1093,21 @@ function computeGraphDefaultPositions(groups) {
   const positions = {};
   let y = GRAPH_TOP;
   for (const group of groups) {
-    const blockHeight = Math.max(group.rules.length * GRAPH_RULE_GAP, 150);
-    // 来源节点在整组出口节点之间垂直居中，读起来不偏向第一行
+    // 出口规则多的组排成两列，避免整张图又高又窄、适应窗口时缩得太小
+    const ruleCols = group.rules.length >= 3 ? 2 : 1;
+    const ruleRows = Math.max(1, Math.ceil(group.rules.length / ruleCols));
+    const blockHeight = Math.max(ruleRows * GRAPH_RULE_GAP, 150);
     positions[`group:${group.key}`] = {
       x: GRAPH_SOURCE_X,
       y: y + Math.max(0, (blockHeight - 90) / 2),
     };
     group.rules.forEach((rule, index) => {
-      positions[`rule:${rule.id}`] = { x: GRAPH_RULE_X, y: y + index * GRAPH_RULE_GAP };
+      const col = index % ruleCols;
+      const row = Math.floor(index / ruleCols);
+      positions[`rule:${rule.id}`] = {
+        x: GRAPH_RULE_X + col * (330 + GRAPH_RULE_COL_GAP),
+        y: y + row * GRAPH_RULE_GAP,
+      };
     });
     y += blockHeight + GRAPH_GROUP_GAP;
   }
@@ -848,7 +1135,7 @@ function graphSourceNode(group, pos) {
     <div class="gnode gnode-source${selected ? " is-selected" : ""}" data-node-type="source" data-group-id="${group.id}" style="left:${pos.x}px;top:${pos.y}px">
       <div class="gnode-head">
         <span class="gnode-tag">来源</span>
-        <span class="gnode-count">${group.rules.length} 条出口规则</span>
+        <span class="gnode-count">${group.rules.length} 条规则</span>
       </div>
       <div class="gnode-body">${umoStack(group.sources)}</div>
       <div class="gnode-foot">${escapeHtml(ids)}</div>
@@ -886,7 +1173,6 @@ function graphRuleNode(rule, pos, group) {
         ${badge(rule.enabled ? "启用" : "停用", rule.enabled ? "ok" : "bad")}
       </div>
       <div class="gnode-body">
-        <span class="route-side-label">出口</span>
         ${umoStack(rule.targets)}
       </div>
       <div class="tag-row">
@@ -938,7 +1224,11 @@ function renderGraph() {
     els.graphEdges.innerHTML = "";
     els.graphViewport.style.width = "0px";
     els.graphViewport.style.height = "0px";
+    state.graphContentWidth = 0;
+    state.graphContentHeight = 0;
     state.graphView = { scale: 1, tx: 0, ty: 0 };
+    state.graphViewTouched = false;
+    state.graphFitPending = false;
     applyGraphView();
     return;
   }
@@ -959,8 +1249,8 @@ function renderGraph() {
     maxRight = Math.max(maxRight, el.offsetLeft + el.offsetWidth);
     maxBottom = Math.max(maxBottom, el.offsetTop + el.offsetHeight);
   }
-  const width = Math.max(maxRight + 64, 560);
-  const height = Math.max(maxBottom + 64, 520);
+  const width = Math.max(maxRight + 24, 360);
+  const height = Math.max(maxBottom + 24, 320);
   els.graphNodes.style.width = `${width}px`;
   els.graphNodes.style.height = `${height}px`;
   els.graphViewport.style.width = `${width}px`;
@@ -968,8 +1258,14 @@ function renderGraph() {
   els.graphEdges.style.width = `${width}px`;
   els.graphEdges.style.height = `${height}px`;
   els.graphEdges.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  state.graphContentWidth = width;
+  state.graphContentHeight = height;
   drawGraphEdges();
   applyGraphView();
+  if (!state.graphViewTouched) {
+    if (els.graphCanvas.clientWidth > 0) fitGraphView();
+    else state.graphFitPending = true;
+  }
   if (state.graphSelected && !els.graphEditor.hidden) {
     positionGraphEditor(selectedGraphNode());
   }
@@ -977,14 +1273,18 @@ function renderGraph() {
 
 function applyGraphView() {
   const view = state.graphView;
+  const tx = Math.round(view.tx);
+  const ty = Math.round(view.ty);
+  const scale = Math.round(view.scale * 10000) / 10000;
   if (els.graphViewport) {
+    // 位移取整、缩放保留 4 位小数，避免亚像素平移让文字发虚
     els.graphViewport.style.transform =
-      `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
+      `translate(${tx}px, ${ty}px) scale(${scale})`;
   }
   if (els.graphCanvas) {
     els.graphCanvas.style.backgroundSize =
-      `${22 * view.scale}px ${22 * view.scale}px`;
-    els.graphCanvas.style.backgroundPosition = `${view.tx}px ${view.ty}px`;
+      `${22 * scale}px ${22 * scale}px`;
+    els.graphCanvas.style.backgroundPosition = `${tx}px ${ty}px`;
   }
   if (els.graphZoomLabel) {
     els.graphZoomLabel.textContent = `${Math.round(view.scale * 100)}%`;
@@ -992,6 +1292,30 @@ function applyGraphView() {
   if (state.graphSelected && els.graphEditor && !els.graphEditor.hidden) {
     positionGraphEditor(selectedGraphNode());
   }
+}
+
+function fitGraphView() {
+  const canvas = els.graphCanvas;
+  const width = state.graphContentWidth || 0;
+  const height = state.graphContentHeight || 0;
+  if (!canvas || width <= 0 || height <= 0 || canvas.clientWidth <= 0 || canvas.clientHeight <= 0) {
+    state.graphFitPending = true;
+    return;
+  }
+  const pad = 12;
+  const availW = Math.max(80, canvas.clientWidth - pad * 2);
+  const availH = Math.max(80, canvas.clientHeight - pad * 2);
+  const scale = Math.min(1, Math.max(GRAPH_MIN_SCALE, Math.min(availW / width, availH / height)));
+  const freeX = Math.max(0, canvas.clientWidth - width * scale);
+  const freeY = Math.max(0, canvas.clientHeight - height * scale);
+  const view = state.graphView;
+  view.scale = scale;
+  // 居中最多只留 16px 额外边距，避免内容缩完后四周空出一大片
+  view.tx = pad + Math.min(16, freeX / 2);
+  view.ty = pad + Math.min(16, freeY / 2);
+  state.graphViewTouched = false;
+  state.graphFitPending = false;
+  applyGraphView();
 }
 
 function updateGraphSelectionClasses() {
@@ -1030,7 +1354,27 @@ function setGraphEditMode(mode) {
   els.graphQueueField.hidden = mode !== "queue";
   els.graphDigestField.hidden = mode !== "digest";
   els.graphDailyField.hidden = mode !== "digest";
+  els.graphQueueMaxField.hidden = mode !== "queue";
   els.graphAlsoField.hidden = mode !== "digest";
+  els.graphDigestPreserveField.hidden = mode !== "digest";
+  els.graphDigestContentField.hidden = mode !== "digest";
+  updateGraphCooldownHint();
+}
+
+function updateGraphCooldownHint() {
+  if (!els.graphCooldownHint || !els.graphCooldown) return;
+  const globalCd = Number(state.defaultCooldown || 0);
+  if (state.graphEditMode === "queue") {
+    els.graphCooldownHint.textContent = "队列模式下冷却不生效，仅队列间隔限流";
+    els.graphCooldown.placeholder = "留空继承全局";
+    return;
+  }
+  els.graphCooldownHint.textContent = globalCd > 0
+    ? `全局默认 ${globalCd} 秒；留空继承，0=关闭`
+    : "全局默认关闭；留空继承，0=关闭";
+  els.graphCooldown.placeholder = globalCd > 0
+    ? `留空继承全局（${globalCd} 秒）`
+    : "留空继承全局（当前关闭）";
 }
 
 function selectedGraphNode() {
@@ -1138,7 +1482,23 @@ function renderGraphEditor() {
   els.graphEnabled.checked = Boolean(rule.enabled);
   els.graphHideHeader.checked = Boolean(rule.hide_header);
   els.graphRemark.value = rule.remark || "";
-  els.graphTargets.value = (rule.targets || []).join("\n");
+  els.graphCooldown.value = rule.cooldown_custom ? String(rule.cooldown ?? 0) : "";
+  els.graphFilterMode.value = rule.filter_mode || "inherit";
+  els.graphFilterPatterns.value = (rule.filter_patterns || []).join("\n");
+  els.graphSenderFilterMode.value = rule.sender_filter_mode || "inherit";
+  els.graphSenderFilterList.value = (rule.sender_filter_list || []).join("\n");
+  els.graphQueueMax.value = String(rule.queue_max ?? 0);
+  els.graphDownloadMedia.value = rule.download_media_raw || "inherit";
+  els.graphAtLookup.value = rule.at_lookup_raw || "inherit";
+  els.graphUseProxy.checked = Boolean(rule.use_proxy);
+  els.graphProxyUrl.value = rule.proxy_url || "";
+  els.graphProxyUrl.disabled = !els.graphUseProxy.checked;
+  els.graphDigestPreserve.value = rule.digest_preserve_forward_raw || "inherit";
+  const digestChosen = new Set(rule.digest_content_types_keys || []);
+  els.graphDigestContentTypes.innerHTML = (state.contentCatalog || []).map((ct) => `
+    <button type="button" class="chip${digestChosen.has(ct.key) ? " on" : ""}" data-dct="${escapeHtml(ct.key)}">
+      ${escapeHtml(ct.label)}
+    </button>`).join("");
   const inherited = !rule.content_types_custom;
   els.graphContentInherit.checked = inherited;
   els.graphContentTypes.classList.toggle("is-disabled", inherited);
@@ -1207,6 +1567,7 @@ function beginGraphDrag(event, node) {
     const rawDy = moveEvent.clientY - drag.startY;
     if (!drag.moved && Math.abs(rawDx) + Math.abs(rawDy) < 4) return;
     drag.moved = true;
+    state.graphViewTouched = true;
     const scale = state.graphView.scale || 1;
     const dx = rawDx / scale;
     const dy = rawDy / scale;
@@ -1292,8 +1653,10 @@ function switchTab(tab) {
     pane.hidden = pane.dataset.tab !== tab;
   }
   if (tab === "records") loadRecords();
+  if (tab === "settings") loadSettings();
   if (tab === "graph") {
     renderGraph();
+    if (state.graphFitPending && !state.graphViewTouched) fitGraphView();
     renderGraphEditor();
   }
 }
@@ -1395,10 +1758,230 @@ function setupDragSort(container, options) {
   });
 }
 
+function openMediaModal(src, kind = "video") {
+  if (!els.mediaModal || !els.mediaModalBody) return;
+  els.mediaModalBody.replaceChildren();
+  if (kind === "video" || kind === "record") {
+    const node = document.createElement(kind === "video" ? "video" : "audio");
+    node.src = src;
+    node.controls = true;
+    node.autoplay = true;
+    node.playsInline = true;
+    node.preload = "metadata";
+    els.mediaModalBody.appendChild(node);
+  } else {
+    const node = document.createElement("img");
+    node.src = src;
+    node.alt = "媒体预览";
+    els.mediaModalBody.appendChild(node);
+  }
+  els.mediaModal.hidden = false;
+}
+
+function closeMediaModal() {
+  if (!els.mediaModal || els.mediaModal.hidden) return;
+  els.mediaModal.hidden = true;
+  els.mediaModalBody.replaceChildren();
+}
+
+async function openVideoMedia(el) {
+  if (el.dataset.loading === "1") return;
+  el.dataset.loading = "1";
+  const originalHtml = el.innerHTML;
+  el.textContent = "加载中…";
+  try {
+    const cacheKey = mediaCacheKey(el);
+    let data = state.mediaCache.get(cacheKey);
+    if (!data) {
+      data = await apiGet("panel/media", mediaRequestParams(el));
+      state.mediaCache.set(cacheKey, data);
+    }
+    if (!data || data.ok === false) {
+      const text = data && data.too_large ? "视频过大，无法在面板内播放" : "视频不可用或已失效";
+      toast(text, true);
+      return;
+    }
+    const src = data.data_url || data.url || "";
+    if (!src) {
+      toast("视频不可用或已失效", true);
+      return;
+    }
+    openMediaModal(src, "video");
+  } catch (error) {
+    toast(`加载视频失败：${errorMessage(error)}`, true);
+  } finally {
+    el.dataset.loading = "";
+    el.innerHTML = originalHtml;
+  }
+}
+
+function settingsFieldHtml(field) {
+  const key = escapeHtml(field.key);
+  const label = escapeHtml(field.label || field.key);
+  const hint = field.hint ? `<span class="setting-hint">${escapeHtml(field.hint)}</span>` : "";
+  const wide = field.wide ? " wide" : "";
+  if (field.type === "bool") {
+    return `
+      <label class="setting-item setting-check${wide}">
+        <span class="setting-checkline">
+          <input type="checkbox" data-setting-key="${key}"${field.value ? " checked" : ""} />
+          <span class="field-label">${label}</span>
+        </span>
+        ${hint}
+      </label>`;
+  }
+  if (field.type === "int") {
+    return `
+      <label class="setting-item${wide}">
+        <span class="field-label">${label}</span>
+        <input class="input" type="number" data-setting-key="${key}" min="${Number(field.min ?? 0)}" max="${Number(field.max ?? 1000000)}" step="1" value="${escapeHtml(String(field.value ?? 0))}" />
+        ${hint}
+      </label>`;
+  }
+  if (field.type === "select") {
+    const options = (field.options || []).map((option, index) => {
+      const text = (field.labels || [])[index] || option;
+      const selected = String(field.value ?? "") === String(option) ? " selected" : "";
+      return `<option value="${escapeHtml(option)}"${selected}>${escapeHtml(text)}</option>`;
+    }).join("");
+    return `
+      <label class="setting-item${wide}">
+        <span class="field-label">${label}</span>
+        <select class="select" data-setting-key="${key}">${options}</select>
+        ${hint}
+      </label>`;
+  }
+  if (field.type === "content_types") {
+    const chosen = new Set(Array.isArray(field.value) ? field.value : []);
+    const chips = (state.settingsData && state.settingsData.content_types || []).map((ct) => `
+      <button type="button" class="chip${chosen.has(ct.key) ? " on" : ""}" data-setting-ct="${escapeHtml(ct.key)}">
+        ${escapeHtml(ct.label)}
+      </button>`).join("");
+    return `
+      <div class="setting-item${wide}">
+        <span class="field-label">${label}</span>
+        <div class="chips graph-ct-grid" data-setting-ct-group="${key}">${chips}</div>
+        ${hint}
+      </div>`;
+  }
+  if (field.type === "lines") {
+    const text = Array.isArray(field.value) ? field.value.join("\n") : String(field.value || "");
+    return `
+      <label class="setting-item${wide}">
+        <span class="field-label">${label}</span>
+        <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(text)}</textarea>
+        ${hint}
+      </label>`;
+  }
+  if (field.wide) {
+    return `
+      <label class="setting-item${wide}">
+        <span class="field-label">${label}</span>
+        <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
+        ${hint}
+      </label>`;
+  }
+  return `
+    <label class="setting-item${wide}">
+      <span class="field-label">${label}</span>
+      <input class="input" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
+      ${hint}
+    </label>`;
+}
+
+function renderSettings() {
+  const data = state.settingsData;
+  const groups = data && Array.isArray(data.groups) ? data.groups : [];
+  if (!els.settingsGroups || !els.settingsEmpty) return;
+  els.settingsEmpty.hidden = groups.length > 0;
+  if (groups.length === 0) {
+    els.settingsGroups.innerHTML = "";
+    return;
+  }
+  els.settingsGroups.innerHTML = groups.map((group) => `
+    <section class="settings-group">
+      <h3 class="settings-group-title">${escapeHtml(group.title || "")}</h3>
+      <div class="settings-grid">
+        ${(group.fields || []).map(settingsFieldHtml).join("")}
+      </div>
+    </section>`).join("");
+}
+
+async function loadSettings() {
+  try {
+    const data = await apiGet("panel/settings");
+    state.settingsData = data;
+    renderSettings();
+  } catch (error) {
+    toast(`加载全局设置失败：${errorMessage(error)}`, true);
+  }
+}
+
+function collectSettingsValues() {
+  const values = {};
+  const data = state.settingsData;
+  if (!data) return values;
+  for (const group of data.groups || []) {
+    for (const field of group.fields || []) {
+      if (field.type === "content_types") {
+        const container = els.settingsGroups.querySelector(`[data-setting-ct-group="${field.key}"]`);
+        values[field.key] = container
+          ? Array.from(container.querySelectorAll(".chip.on"))
+            .map((chip) => chip.dataset.settingCt)
+            .filter(Boolean)
+          : [];
+        continue;
+      }
+      const el = els.settingsGroups.querySelector(`[data-setting-key="${field.key}"]`);
+      if (!el) continue;
+      if (field.type === "bool") {
+        values[field.key] = Boolean(el.checked);
+      } else if (field.type === "int") {
+        const n = Number(el.value);
+        values[field.key] = Number.isFinite(n) ? Math.floor(n) : 0;
+      } else {
+        values[field.key] = el.value;
+      }
+    }
+  }
+  return values;
+}
+
+async function saveSettings() {
+  try {
+    const result = await apiPost("panel/action", {
+      action: "settings_update",
+      values: collectSettingsValues(),
+    });
+    toast((result && result.message) || "全局设置已保存");
+    await loadSettings();
+    await refreshAll();
+  } catch (error) {
+    toast(`保存全局设置失败：${errorMessage(error)}`, true);
+  }
+}
+
 function bindEvents() {
   els.tabs.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-tab]");
     if (button) switchTab(button.dataset.tab);
+  });
+
+  els.btnSettingsSave.addEventListener("click", () => saveSettings());
+  els.settingsGroups.addEventListener("click", (event) => {
+    const chip = event.target.closest(".chip[data-setting-ct]");
+    if (!chip) return;
+    chip.classList.toggle("on");
+  });
+
+  els.recordList.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-act='records-pool-toggle']");
+    if (!button) return;
+    const key = button.dataset.poolKey || "";
+    if (state.collapsedRecordPools.has(key)) state.collapsedRecordPools.delete(key);
+    else state.collapsedRecordPools.add(key);
+    state.recordSignature = "";
+    renderRecords();
   });
 
   els.recordFilters.addEventListener("click", (event) => {
@@ -1491,6 +2074,7 @@ function bindEvents() {
       const dy = moveEvent.clientY - pan.startY;
       if (!pan.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
       pan.moved = true;
+      state.graphViewTouched = true;
       state.graphView.tx = pan.originTx + dx;
       state.graphView.ty = pan.originTy + dy;
       applyGraphView();
@@ -1530,15 +2114,19 @@ function bindEvents() {
     view.scale = nextScale;
     view.tx = mx - contentX * nextScale;
     view.ty = my - contentY * nextScale;
+    state.graphViewTouched = true;
+    state.graphFitPending = false;
     applyGraphView();
   }, { passive: false });
+  els.graphCanvas.addEventListener("dblclick", (event) => {
+    if (event.target.closest && event.target.closest(".gnode, .graph-editor")) return;
+    state.graphViewTouched = false;
+    fitGraphView();
+  });
   els.btnGraphReset.addEventListener("click", () => {
     state.graphPositions = {};
+    state.graphViewTouched = false;
     renderGraph();
-  });
-  els.btnGraphResetView.addEventListener("click", () => {
-    state.graphView = { scale: 1, tx: 0, ty: 0 };
-    applyGraphView();
   });
   els.graphForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1553,13 +2141,32 @@ function bindEvents() {
       return;
     }
     const mode = state.graphEditMode || "direct";
+    const rawCooldown = els.graphCooldown.value.trim();
+    let cooldownSeconds = "inherit";
+    if (rawCooldown !== "") {
+      const parsed = Number(rawCooldown);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 86400) {
+        toast("冷却时间需为 0–86400 秒的整数", true);
+        return;
+      }
+      cooldownSeconds = Math.floor(parsed);
+    }
     const payload = {
       id,
       enabled: els.graphEnabled.checked,
       hide_header: els.graphHideHeader.checked,
       remark: els.graphRemark.value.trim(),
-      targets: els.graphTargets.value.trim(),
+      filter_mode: els.graphFilterMode.value,
+      filter_patterns: els.graphFilterPatterns.value.trim(),
+      sender_filter_mode: els.graphSenderFilterMode.value,
+      sender_filter_list: els.graphSenderFilterList.value.trim(),
       content_types: inherit ? "inherit" : keys,
+      cooldown_seconds: cooldownSeconds,
+      queue_max_size: Number(els.graphQueueMax.value) || 0,
+      download_media_before_send: els.graphDownloadMedia.value,
+      at_nickname_lookup: els.graphAtLookup.value,
+      use_proxy: els.graphUseProxy.checked,
+      proxy_url: els.graphProxyUrl.value.trim(),
       mode,
     };
     if (mode === "queue") {
@@ -1568,6 +2175,10 @@ function bindEvents() {
       payload.digest_interval_minutes = Number(els.graphDigestMinutes.value) || 0;
       payload.digest_daily_at = els.graphDigestDaily.value.trim();
       payload.digest_also_send = els.graphDigestAlso.checked;
+      payload.digest_content_types = Array.from(els.graphDigestContentTypes.querySelectorAll(".chip.on"))
+        .map((chip) => chip.dataset.dct)
+        .filter(Boolean);
+      payload.digest_preserve_forward = els.graphDigestPreserve.value;
     }
     await performAction("rule_quick_update", payload);
   });
@@ -1585,6 +2196,14 @@ function bindEvents() {
   els.graphContentInherit.addEventListener("change", () => {
     els.graphContentTypes.classList.toggle("is-disabled", els.graphContentInherit.checked);
   });
+  els.graphDigestContentTypes.addEventListener("click", (event) => {
+    const chip = event.target.closest(".chip[data-dct]");
+    if (!chip) return;
+    chip.classList.toggle("on");
+  });
+  els.graphUseProxy.addEventListener("change", () => {
+    els.graphProxyUrl.disabled = !els.graphUseProxy.checked;
+  });
   els.graphDuplicate.addEventListener("click", async () => {
     if (!state.graphSelected || state.graphSelected.type !== "rule") return;
     const id = state.graphSelected.id;
@@ -1596,11 +2215,6 @@ function bindEvents() {
       updateGraphSelectionClasses();
       renderGraphEditor();
     }
-  });
-  els.graphEditorCancel.addEventListener("click", () => {
-    state.graphSelected = null;
-    updateGraphSelectionClasses();
-    renderGraphEditor();
   });
   els.graphMoveUp.addEventListener("click", () => moveSelectedRule(-1));
   els.graphMoveDown.addEventListener("click", () => moveSelectedRule(1));
@@ -1716,6 +2330,14 @@ function bindEvents() {
     closeModal(value);
   });
   els.modalCancel.addEventListener("click", () => closeModal(null));
+  els.mediaModalClose.addEventListener("click", () => closeMediaModal());
+  els.mediaModal.addEventListener("click", (event) => {
+    if (event.target === els.mediaModal) closeMediaModal();
+  });
+  document.addEventListener("click", (event) => {
+    const trigger = event.target.closest ? event.target.closest(".media-video-trigger") : null;
+    if (trigger) openVideoMedia(trigger);
+  });
   els.modalInput.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
@@ -1726,6 +2348,10 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (els.mediaModal && !els.mediaModal.hidden) {
+      closeMediaModal();
+      return;
+    }
     if (!els.modal.hidden) {
       closeModal(null);
       return;
