@@ -33,6 +33,7 @@ const TYPE_FALLBACK = {
 const state = {
   bridge: null,
   tab: "graph",
+  panelMode: "simple",
   stats: null,
   rules: [],
   queue: null,
@@ -72,6 +73,7 @@ const els = {
   statusPill: document.getElementById("status-pill"),
   statusText: document.getElementById("status-text"),
   btnRefresh: document.getElementById("btn-refresh"),
+  panelModeSwitch: document.getElementById("panel-mode-switch"),
   stats: document.getElementById("stats"),
   tabs: document.getElementById("tabs"),
   tabRecordsCount: document.getElementById("tab-records-count"),
@@ -91,29 +93,29 @@ const els = {
   graphRuleId: document.getElementById("graph-rule-id"),
   graphRuleTitle: document.getElementById("graph-rule-title"),
   graphRuleInfo: document.getElementById("graph-rule-info"),
-  graphMoveUp: document.getElementById("graph-move-up"),
-  graphMoveDown: document.getElementById("graph-move-down"),
   graphDelete: document.getElementById("graph-delete"),
   graphSourceNewRule: document.getElementById("graph-source-new-rule"),
   graphEnabled: document.getElementById("graph-enabled"),
   graphHideHeader: document.getElementById("graph-hide-header"),
-  graphRemark: document.getElementById("graph-remark"),
-  graphContentHint: document.getElementById("graph-content-hint"),
   graphContentTypes: document.getElementById("graph-content-types"),
   graphContentInherit: document.getElementById("graph-content-inherit"),
   graphModeChips: document.getElementById("graph-mode-chips"),
   graphQueueField: document.getElementById("graph-queue-field"),
+  graphCooldownField: document.getElementById("graph-cooldown-field"),
   graphCooldown: document.getElementById("graph-cooldown"),
   graphCooldownHint: document.getElementById("graph-cooldown-hint"),
   graphFilterMode: document.getElementById("graph-filter-mode"),
+  graphFilterPatternsField: document.getElementById("graph-filter-patterns-field"),
   graphFilterPatterns: document.getElementById("graph-filter-patterns"),
   graphSenderFilterMode: document.getElementById("graph-sender-filter-mode"),
+  graphSenderFilterListField: document.getElementById("graph-sender-filter-list-field"),
   graphSenderFilterList: document.getElementById("graph-sender-filter-list"),
   graphQueueMaxField: document.getElementById("graph-queue-max-field"),
   graphQueueMax: document.getElementById("graph-queue-max"),
   graphDownloadMedia: document.getElementById("graph-download-media"),
   graphAtLookup: document.getElementById("graph-at-lookup"),
   graphUseProxy: document.getElementById("graph-use-proxy"),
+  graphProxyField: document.getElementById("graph-proxy-field"),
   graphProxyUrl: document.getElementById("graph-proxy-url"),
   graphDigestPreserveField: document.getElementById("graph-digest-preserve-field"),
   graphDigestPreserve: document.getElementById("graph-digest-preserve"),
@@ -164,6 +166,14 @@ const els = {
   mediaModalBody: document.getElementById("media-modal-body"),
   mediaModalClose: document.getElementById("media-modal-close"),
   modal: document.getElementById("modal"),
+  ruleMoveModal: document.getElementById("rule-move-modal"),
+  ruleMoveTitle: document.getElementById("rule-move-title"),
+  ruleMoveDesc: document.getElementById("rule-move-desc"),
+  ruleMoveInput: document.getElementById("rule-move-input"),
+  ruleMoveApply: document.getElementById("rule-move-apply"),
+  ruleMoveUp: document.getElementById("rule-move-up"),
+  ruleMoveDown: document.getElementById("rule-move-down"),
+  ruleMoveClose: document.getElementById("rule-move-close"),
   modalTitle: document.getElementById("modal-title"),
   modalDesc: document.getElementById("modal-desc"),
   modalInput: document.getElementById("modal-input"),
@@ -776,8 +786,6 @@ function observeRecordMedia(root = els.recordList) {
 
 function ruleTagList(rule) {
   const tags = [];
-  tags.push(rule.enabled ? badge("已启用", "ok") : badge("已停用", "bad"));
-  if (rule.hide_header) tags.push(badge("隐藏来源头", "info"));
   if (rule.content_types_custom) {
     tags.push(badge(`内容类型：${(rule.content_types || []).join("/") || "无"}`, "info"));
   }
@@ -1346,11 +1354,35 @@ function selectGraphNode(node) {
   renderGraphEditor();
 }
 
+function renderGraphEnabledButton(enabled) {
+  if (!els.graphEnabled) return;
+  els.graphEnabled.textContent = enabled ? "已启用" : "已停用";
+  els.graphEnabled.classList.toggle("is-on", enabled);
+  els.graphEnabled.dataset.enabled = enabled ? "1" : "0";
+  els.graphEnabled.title = enabled ? "点击停用规则" : "点击启用规则";
+}
+
+function updateGraphInheritFields() {
+  if (els.graphContentTypes && els.graphContentInherit) {
+    els.graphContentTypes.hidden = els.graphContentInherit.checked;
+  }
+  if (els.graphFilterPatternsField && els.graphFilterMode) {
+    els.graphFilterPatternsField.hidden = ["inherit", "off"].includes(els.graphFilterMode.value);
+  }
+  if (els.graphSenderFilterListField && els.graphSenderFilterMode) {
+    els.graphSenderFilterListField.hidden = ["inherit", "off"].includes(els.graphSenderFilterMode.value);
+  }
+  if (els.graphProxyField && els.graphUseProxy) {
+    els.graphProxyField.hidden = !els.graphUseProxy.checked;
+  }
+}
+
 function setGraphEditMode(mode) {
   state.graphEditMode = mode;
   for (const chip of els.graphModeChips.querySelectorAll(".chip[data-mode]")) {
     chip.classList.toggle("on", chip.dataset.mode === mode);
   }
+  els.graphCooldownField.hidden = mode !== "direct";
   els.graphQueueField.hidden = mode !== "queue";
   els.graphDigestField.hidden = mode !== "digest";
   els.graphDailyField.hidden = mode !== "digest";
@@ -1364,11 +1396,6 @@ function setGraphEditMode(mode) {
 function updateGraphCooldownHint() {
   if (!els.graphCooldownHint || !els.graphCooldown) return;
   const globalCd = Number(state.defaultCooldown || 0);
-  if (state.graphEditMode === "queue") {
-    els.graphCooldownHint.textContent = "队列模式下冷却不生效，仅队列间隔限流";
-    els.graphCooldown.placeholder = "留空继承全局";
-    return;
-  }
   els.graphCooldownHint.textContent = globalCd > 0
     ? `全局默认 ${globalCd} 秒；留空继承，0=关闭`
     : "全局默认关闭；留空继承，0=关闭";
@@ -1387,6 +1414,57 @@ function selectedGraphNode() {
   return els.graphNodes.querySelector(`.gnode-source[data-group-id="${group.id}"]`);
 }
 
+async function moveSelectedRuleTo(target) {
+  if (!state.graphSelected || state.graphSelected.type !== "rule") return;
+  const total = state.rules.length;
+  if (!Number.isInteger(target) || target < 1 || target > total) {
+    toast(`编号需为 1–${total} 的整数`, true);
+    return;
+  }
+  const current = state.graphSelected.id;
+  if (target === current) return;
+  const order = state.rules.map((rule) => rule.id);
+  const [moved] = order.splice(current - 1, 1);
+  order.splice(target - 1, 0, moved);
+  await performAction("rule_reorder", { order });
+  state.graphSelected = { type: "rule", id: target };
+  updateGraphSelectionClasses();
+  renderGraphEditor();
+  syncRuleMoveModal();
+}
+
+function syncRuleMoveModal() {
+  if (!els.ruleMoveModal || els.ruleMoveModal.hidden) return;
+  if (!state.graphSelected || state.graphSelected.type !== "rule") {
+    closeRuleMoveModal();
+    return;
+  }
+  const current = state.graphSelected.id;
+  const total = state.rules.length;
+  els.ruleMoveTitle.textContent = `移动规则 #${current}`;
+  els.ruleMoveDesc.textContent = `当前第 ${current} 条，共 ${total} 条；输入目标编号或逐条上下移动。`;
+  els.ruleMoveInput.min = "1";
+  els.ruleMoveInput.max = String(total);
+  els.ruleMoveInput.value = String(current);
+  els.ruleMoveUp.disabled = current <= 1;
+  els.ruleMoveDown.disabled = current >= total;
+}
+
+function openRuleMoveModal() {
+  if (!state.graphSelected || state.graphSelected.type !== "rule") return;
+  els.ruleMoveModal.hidden = false;
+  syncRuleMoveModal();
+  setTimeout(() => {
+    els.ruleMoveInput.focus();
+    els.ruleMoveInput.select();
+  }, 30);
+}
+
+function closeRuleMoveModal() {
+  if (!els.ruleMoveModal) return;
+  els.ruleMoveModal.hidden = true;
+}
+
 async function moveSelectedRule(delta) {
   if (!state.graphSelected || state.graphSelected.type !== "rule") return;
   const ids = state.rules.map((rule) => rule.id);
@@ -1401,6 +1479,7 @@ async function moveSelectedRule(delta) {
   state.graphSelected = { type: "rule", id: target + 1 };
   updateGraphSelectionClasses();
   renderGraphEditor();
+  syncRuleMoveModal();
 }
 
 function positionGraphEditor(node) {
@@ -1453,9 +1532,10 @@ function renderGraphEditor() {
     els.graphForm.hidden = true;
     els.graphSourcePanel.hidden = false;
     els.graphSourceUmos.innerHTML = umoStack(group.sources);
-    els.graphSourceHint.textContent = `${group.rules.length} 条出口规则从这里出发；点击可选中规则`;
+    els.graphSourceHint.textContent = `${group.rules.length} 条出口规则从这里出发；点规则可选中，拖 ⋮⋮ 可调整规则顺序`;
     els.graphSourceRules.innerHTML = group.rules.map((rule) => `
-      <li>
+      <li class="source-rule" data-drag-id="${rule.id}">
+        <span class="drag-handle" draggable="true" title="拖动调整规则顺序" aria-label="拖动调整规则顺序">⋮⋮</span>
         <button type="button" class="small" data-select-rule="${rule.id}">
           <span class="rule-id">#${rule.id}</span>
           <span>${escapeHtml(rule.remark || rule.name || "规则")}</span>
@@ -1474,14 +1554,12 @@ function renderGraphEditor() {
   els.graphSourcePanel.hidden = true;
   els.graphForm.hidden = false;
   els.graphRuleId.textContent = `#${rule.id}`;
-  els.graphRuleTitle.textContent = rule.remark || rule.name || "规则";
+  const titleText = rule.remark || rule.name || "规则";
+  els.graphRuleTitle.textContent = titleText;
+  els.graphRuleTitle.dataset.initial = titleText;
   if (els.graphRuleInfo) els.graphRuleInfo.innerHTML = ruleTagList(rule);
-  const ruleIndex = state.rules.findIndex((item) => item.id === rule.id);
-  els.graphMoveUp.disabled = ruleIndex <= 0;
-  els.graphMoveDown.disabled = ruleIndex < 0 || ruleIndex >= state.rules.length - 1;
-  els.graphEnabled.checked = Boolean(rule.enabled);
+  renderGraphEnabledButton(Boolean(rule.enabled));
   els.graphHideHeader.checked = Boolean(rule.hide_header);
-  els.graphRemark.value = rule.remark || "";
   els.graphCooldown.value = rule.cooldown_custom ? String(rule.cooldown ?? 0) : "";
   els.graphFilterMode.value = rule.filter_mode || "inherit";
   els.graphFilterPatterns.value = (rule.filter_patterns || []).join("\n");
@@ -1503,19 +1581,26 @@ function renderGraphEditor() {
   els.graphContentInherit.checked = inherited;
   els.graphContentTypes.classList.toggle("is-disabled", inherited);
   const chosen = new Set(rule.content_types_keys || []);
-  els.graphContentTypes.innerHTML = (state.contentCatalog || []).map((ct) => `
-    <button type="button" class="chip${chosen.has(ct.key) ? " on" : ""}" data-ct="${escapeHtml(ct.key)}">
+  const globalChosen = new Set(state.defaultContentTypes || []);
+  els.graphContentTypes.innerHTML = (state.contentCatalog || []).map((ct) => {
+    const selected = chosen.has(ct.key);
+    const outsideGlobal = !globalChosen.has(ct.key);
+    const cls = `chip${selected ? " on" : ""}${!selected && outsideGlobal ? " is-global-off" : ""}${selected && outsideGlobal ? " is-custom-on" : ""}`;
+    const title = outsideGlobal
+      ? (selected
+        ? `${ct.label}（规则已选中，不在全局默认内容类型中）`
+        : `${ct.label}（不在全局默认内容类型中）`)
+      : ct.label;
+    return `<button type="button" class="${cls}" data-ct="${escapeHtml(ct.key)}" title="${escapeHtml(title)}">
       ${escapeHtml(ct.label)}
-    </button>`).join("");
-  const defaultLabels = (state.contentCatalog || [])
-    .filter((ct) => (state.defaultContentTypes || []).includes(ct.key))
-    .map((ct) => ct.label);
-  els.graphContentHint.textContent = `全局默认：${defaultLabels.join(" / ") || "—"}`;
+    </button>`;
+  }).join("");
   els.graphQueueInterval.value = String(rule.queue_interval > 0 ? rule.queue_interval : 60);
   els.graphDigestMinutes.value = String(rule.digest_minutes > 0 ? rule.digest_minutes : 60);
   els.graphDigestDaily.value = rule.digest_daily_at || "";
   els.graphDigestAlso.checked = Boolean(rule.digest_also_send);
   setGraphEditMode(rule.forward_mode || "direct");
+  updateGraphInheritFields();
   positionGraphEditor(selectedGraphNode());
 }
 
@@ -1642,6 +1727,16 @@ function renderState() {
 }
 
 /* ---- 标签页与事件 ---- */
+
+function applyPanelMode(mode) {
+  state.panelMode = mode === "complex" ? "complex" : "simple";
+  document.body.dataset.panelMode = state.panelMode;
+  if (els.panelModeSwitch) {
+    for (const button of els.panelModeSwitch.querySelectorAll("button[data-mode]")) {
+      button.classList.toggle("on", button.dataset.mode === state.panelMode);
+    }
+  }
+}
 
 function switchTab(tab) {
   state.tab = tab;
@@ -1967,6 +2062,31 @@ function bindEvents() {
     if (button) switchTab(button.dataset.tab);
   });
 
+  els.panelModeSwitch.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-mode]");
+    if (!button) return;
+    applyPanelMode(button.dataset.mode);
+  });
+  els.graphRuleTitle.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      els.graphRuleTitle.blur();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      els.graphRuleTitle.textContent = els.graphRuleTitle.dataset.initial || "";
+      els.graphRuleTitle.blur();
+    }
+  });
+  els.graphRuleTitle.addEventListener("blur", async () => {
+    if (!state.graphSelected || state.graphSelected.type !== "rule") return;
+    const rule = state.rules.find((item) => item.id === state.graphSelected.id);
+    if (!rule) return;
+    const next = els.graphRuleTitle.textContent.replace(/\s+/g, " ").trim().slice(0, 60);
+    const initial = String(els.graphRuleTitle.dataset.initial || "").trim();
+    if (next === initial) return;
+    await performAction("rule_remark", { id: rule.id, remark: next });
+    renderGraphEditor();
+  });
   els.btnSettingsSave.addEventListener("click", () => saveSettings());
   els.settingsGroups.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip[data-setting-ct]");
@@ -2153,9 +2273,7 @@ function bindEvents() {
     }
     const payload = {
       id,
-      enabled: els.graphEnabled.checked,
       hide_header: els.graphHideHeader.checked,
-      remark: els.graphRemark.value.trim(),
       filter_mode: els.graphFilterMode.value,
       filter_patterns: els.graphFilterPatterns.value.trim(),
       sender_filter_mode: els.graphSenderFilterMode.value,
@@ -2191,11 +2309,25 @@ function bindEvents() {
     const chip = event.target.closest(".chip[data-ct]");
     if (!chip) return;
     if (els.graphContentInherit.checked) return;
-    chip.classList.toggle("on");
+    const selected = chip.classList.toggle("on");
+    const outsideGlobal = !(state.defaultContentTypes || []).includes(chip.dataset.ct || "");
+    chip.classList.toggle("is-global-off", !selected && outsideGlobal);
+    chip.classList.toggle("is-custom-on", selected && outsideGlobal);
+    const label = chip.textContent.trim();
+    if (outsideGlobal) {
+      chip.title = selected
+        ? `${label}（规则已选中，不在全局默认内容类型中）`
+        : `${label}（不在全局默认内容类型中）`;
+    } else {
+      chip.title = label;
+    }
   });
   els.graphContentInherit.addEventListener("change", () => {
     els.graphContentTypes.classList.toggle("is-disabled", els.graphContentInherit.checked);
+    updateGraphInheritFields();
   });
+  els.graphFilterMode.addEventListener("change", () => updateGraphInheritFields());
+  els.graphSenderFilterMode.addEventListener("change", () => updateGraphInheritFields());
   els.graphDigestContentTypes.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip[data-dct]");
     if (!chip) return;
@@ -2203,6 +2335,7 @@ function bindEvents() {
   });
   els.graphUseProxy.addEventListener("change", () => {
     els.graphProxyUrl.disabled = !els.graphUseProxy.checked;
+    updateGraphInheritFields();
   });
   els.graphDuplicate.addEventListener("click", async () => {
     if (!state.graphSelected || state.graphSelected.type !== "rule") return;
@@ -2216,8 +2349,34 @@ function bindEvents() {
       renderGraphEditor();
     }
   });
-  els.graphMoveUp.addEventListener("click", () => moveSelectedRule(-1));
-  els.graphMoveDown.addEventListener("click", () => moveSelectedRule(1));
+  els.graphRuleId.addEventListener("click", () => openRuleMoveModal());
+  els.graphRuleId.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      els.graphRuleId.click();
+    }
+  });
+  els.graphEnabled.addEventListener("click", async () => {
+    if (!state.graphSelected || state.graphSelected.type !== "rule") return;
+    const nextEnabled = els.graphEnabled.dataset.enabled !== "1";
+    await performAction("rule_toggle", { id: state.graphSelected.id, enabled: nextEnabled });
+    renderGraphEditor();
+  });
+  els.ruleMoveUp.addEventListener("click", () => moveSelectedRule(-1));
+  els.ruleMoveDown.addEventListener("click", () => moveSelectedRule(1));
+  els.ruleMoveApply.addEventListener("click", async () => {
+    await moveSelectedRuleTo(Number(els.ruleMoveInput.value));
+  });
+  els.ruleMoveInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      els.ruleMoveApply.click();
+    }
+  });
+  els.ruleMoveClose.addEventListener("click", () => closeRuleMoveModal());
+  els.ruleMoveModal.addEventListener("click", (event) => {
+    if (event.target === els.ruleMoveModal) closeRuleMoveModal();
+  });
   els.graphDelete.addEventListener("click", async () => {
     if (!state.graphSelected || state.graphSelected.type !== "rule") return;
     const rule = state.rules.find((item) => item.id === state.graphSelected.id);
@@ -2250,6 +2409,30 @@ function bindEvents() {
     els.ruleForm.scrollIntoView({ block: "nearest" });
   });
   els.graphSourceRules.addEventListener("click", handleGraphClickEditor);
+  setupDragSort(els.graphSourceRules, {
+    item: "li.source-rule",
+    onReorder: (order) => {
+      if (!state.graphSelected || state.graphSelected.type !== "source") return;
+      const group = state.graphGroups.find((item) => item.key === state.graphSelected.key);
+      if (!group) return;
+      const groupIds = new Set(group.rules.map((rule) => rule.id));
+      const globalOrder = state.rules.map((rule) => rule.id);
+      const slots = globalOrder
+        .map((id, index) => (groupIds.has(id) ? index : -1))
+        .filter((index) => index >= 0);
+      const moved = order.map((raw) => Number(raw)).filter((id) => Number.isInteger(id));
+      if (moved.length !== slots.length) {
+        renderGraphEditor();
+        return;
+      }
+      const nextOrder = globalOrder.slice();
+      slots.forEach((slot, index) => {
+        nextOrder[slot] = moved[index];
+      });
+      performAction("rule_reorder", { order: nextOrder }).then(() => renderGraphEditor());
+    },
+    onCancel: () => renderGraphEditor(),
+  });
 
   setupDragSort(els.queueEntries, {
     item: "li.queue-item",
@@ -2348,6 +2531,10 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
+    if (els.ruleMoveModal && !els.ruleMoveModal.hidden) {
+      closeRuleMoveModal();
+      return;
+    }
     if (els.mediaModal && !els.mediaModal.hidden) {
       closeMediaModal();
       return;
@@ -2400,6 +2587,7 @@ async function main() {
     });
   }
   bindEvents();
+  applyPanelMode(state.panelMode);
   await refreshAll();
   startPolling();
 }

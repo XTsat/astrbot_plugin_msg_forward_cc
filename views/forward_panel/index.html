@@ -6,7 +6,7 @@
     <title>转发面板</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
-  <body>
+  <body data-panel-mode="simple">
     <header class="header">
       <div class="header-inner">
         <div class="topbar">
@@ -67,6 +67,10 @@
           <span class="hint">滚轮缩放、拖动空白平移、双击空白显示全部节点；拖节点整理位置，拖出口节点到另一来源可改来源；点击节点编辑，空白处收起。</span>
           <span class="spacer"></span>
           <span class="badge" id="graph-zoom-label">100%</span>
+          <div class="mode-switch" id="panel-mode-switch" role="group" aria-label="规则编辑卡片字段模式">
+            <button type="button" data-mode="simple" class="on">精简</button>
+            <button type="button" data-mode="complex">复杂</button>
+          </div>
           <button id="btn-graph-reset" type="button">重置布局</button>
         </div>
         <form class="rule-form" id="rule-form" hidden>
@@ -107,125 +111,138 @@
             </div>
             <form class="graph-form" id="graph-form" hidden>
               <div class="graph-form-head">
-                <span class="rule-id" id="graph-rule-id"></span>
-                <span class="item-title" id="graph-rule-title"></span>
-                <div class="item-actions">
-                  <button class="small" type="button" id="graph-move-up" title="与上一条规则交换顺序">↑ 上移</button>
-                  <button class="small" type="button" id="graph-move-down" title="与下一条规则交换顺序">↓ 下移</button>
-                </div>
+                <span class="rule-id graph-rule-id" id="graph-rule-id" role="button" tabindex="0" title="点击输入目标编号移动规则"></span>
+                <span class="item-title graph-rule-title" id="graph-rule-title" contenteditable="true" spellcheck="false" title="点击修改备注"></span>
+                <span class="spacer"></span>
+                <button class="small graph-enable-btn" type="button" id="graph-enabled" title="点击切换启用 / 停用">已启用</button>
               </div>
               <div class="tag-row" id="graph-rule-info"></div>
-              <div class="form-grid graph-form-grid">
-                <label class="field field-check"><input type="checkbox" id="graph-enabled" /><span>启用规则</span></label>
-                <label class="field field-check"><input type="checkbox" id="graph-hide-header" /><span>隐藏来源信息头</span></label>
-              </div>
-              <label class="field">
-                <span class="field-label">备注</span>
-                <input class="input" id="graph-remark" type="text" maxlength="60" />
-              </label>
-              <div class="graph-section-title">过滤与名单</div>
-              <div class="form-grid graph-form-grid">
-                <label class="field">
-                  <span class="field-label">消息过滤模式</span>
-                  <select class="select" id="graph-filter-mode">
-                    <option value="inherit">继承全局</option>
-                    <option value="off">不过滤</option>
-                    <option value="blacklist">黑名单</option>
-                    <option value="whitelist">白名单</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span class="field-label">用户黑白名单模式</span>
-                  <select class="select" id="graph-sender-filter-mode">
-                    <option value="inherit">继承全局</option>
-                    <option value="off">不过滤</option>
-                    <option value="blacklist">黑名单</option>
-                    <option value="whitelist">白名单</option>
-                  </select>
-                </label>
-              </div>
-              <label class="field">
-                <span class="field-label">过滤规则列表 <span class="hint">每行一条，regex: 前缀为正则；留空继承全局</span></span>
-                <textarea class="textarea" id="graph-filter-patterns" rows="2" spellcheck="false"></textarea>
-              </label>
-              <label class="field">
-                <span class="field-label">用户名单 <span class="hint">每行一个 UID（见 /sid）；留空继承全局名单</span></span>
-                <textarea class="textarea" id="graph-sender-filter-list" rows="2" spellcheck="false"></textarea>
-              </label>
-              <div class="field">
-                <span class="field-label">转发内容类型 <span class="hint" id="graph-content-hint"></span></span>
-                <div class="graph-ct-grid" id="graph-content-types"></div>
-                <label class="field-check"><input type="checkbox" id="graph-content-inherit" /><span>继承全局默认内容类型</span></label>
-              </div>
-              <label class="field">
-                <span class="field-label">转发冷却（秒）<span class="hint" id="graph-cooldown-hint"></span></span>
-                <input class="input" id="graph-cooldown" type="number" min="0" max="86400" step="1" placeholder="留空继承全局" />
-              </label>
-              <div class="field">
-                <span class="field-label">转发方式 / 池子</span>
-                <div class="chips" id="graph-mode-chips">
-                  <button class="chip" type="button" data-mode="direct">立即转发</button>
-                  <button class="chip" type="button" data-mode="queue">发送队列</button>
-                  <button class="chip" type="button" data-mode="digest">定时汇总池</button>
+              <details class="graph-section" open>
+                <summary class="graph-section-title">基础</summary>
+                <div class="graph-section-body">
+                  <div class="form-grid graph-form-grid">
+                    <label class="field field-check"><input type="checkbox" id="graph-hide-header" /><span>隐藏来源信息头</span></label>
+                  </div>
                 </div>
-              </div>
-              <div class="graph-mode-fields" id="graph-mode-fields">
-                <label class="field" id="graph-queue-field">
-                  <span class="field-label">发送队列间隔（秒，&gt; 0）</span>
-                  <input class="input" id="graph-queue-interval" type="number" min="1" max="86400" step="1" />
-                </label>
-                <label class="field" id="graph-queue-max-field">
-                  <span class="field-label">队列长度上限（条，0=不限）</span>
-                  <input class="input" id="graph-queue-max" type="number" min="0" max="100000" step="1" />
-                </label>
-                <label class="field" id="graph-digest-field">
-                  <span class="field-label">定时汇总周期（分钟，与每日定点二选一）</span>
-                  <input class="input" id="graph-digest-minutes" type="number" min="1" max="1440" step="1" />
-                </label>
-                <label class="field" id="graph-daily-field">
-                  <span class="field-label">每日定点汇总（HH:MM，可选）</span>
-                  <input class="input" id="graph-digest-daily" type="text" placeholder="例如 23:00" />
-                </label>
-                <label class="field field-check" id="graph-also-field">
-                  <input type="checkbox" id="graph-digest-also" /><span>汇总同时照常转发</span>
-                </label>
-                <label class="field" id="graph-digest-preserve-field">
-                  <span class="field-label">保留原有聊天记录</span>
-                  <select class="select" id="graph-digest-preserve">
-                    <option value="inherit">继承全局</option>
-                    <option value="true">开启（记录单独发）</option>
-                    <option value="false">关闭（记录进汇总）</option>
-                  </select>
-                </label>
-                <div class="field" id="graph-digest-content-field">
-                  <span class="field-label">进汇总池的内容类型 <span class="hint">不选 = 所有转发内容都进池</span></span>
-                  <div class="graph-ct-grid" id="graph-digest-content-types"></div>
+              </details>
+              <details class="graph-section" open>
+                <summary class="graph-section-title">转发内容</summary>
+                <div class="graph-section-body">
+                  <div class="field">
+                    <span class="field-label">转发内容类型</span>
+                    <div class="graph-ct-grid" id="graph-content-types"></div>
+                    <label class="field-check"><input type="checkbox" id="graph-content-inherit" /><span>继承全局默认内容类型</span></label>
+                  </div>
                 </div>
-              </div>
-              <div class="graph-section-title">媒体与增强</div>
-              <label class="field">
-                <span class="field-label">发送媒体前先下载到本地</span>
-                <select class="select" id="graph-download-media">
-                  <option value="inherit">继承全局</option>
-                  <option value="true">开启</option>
-                  <option value="false">关闭</option>
-                </select>
-              </label>
-              <label class="field">
-                <span class="field-label">高级 @：按昵称反查 @ 对象</span>
-                <select class="select" id="graph-at-lookup">
-                  <option value="inherit">继承全局</option>
-                  <option value="true">开启</option>
-                  <option value="false">关闭</option>
-                </select>
-              </label>
-              <div class="form-grid graph-form-grid">
-                <label class="field field-check"><input type="checkbox" id="graph-use-proxy" /><span>媒体下载走代理</span></label>
-              </div>
-              <label class="field">
-                <span class="field-label">代理地址 <span class="hint">开代理后留空 = AstrBot 自带代理</span></span>
-                <input class="input" id="graph-proxy-url" type="text" placeholder="http://127.0.0.1:7890 或 socks5://..." />
-              </label>
+              </details>
+              <details class="graph-section" open>
+                <summary class="graph-section-title">转发方式与池子</summary>
+                <div class="graph-section-body">
+                  <div class="chips" id="graph-mode-chips">
+                    <button class="chip" type="button" data-mode="direct">立即转发</button>
+                    <button class="chip" type="button" data-mode="queue">发送队列</button>
+                    <button class="chip" type="button" data-mode="digest">定时汇总池</button>
+                  </div>
+                  <div class="graph-mode-fields" id="graph-mode-fields">
+                    <label class="field" id="graph-cooldown-field">
+                      <span class="field-label">转发冷却（秒）<span class="hint" id="graph-cooldown-hint"></span></span>
+                      <input class="input" id="graph-cooldown" type="number" min="0" max="86400" step="1" placeholder="留空继承全局" />
+                    </label>
+                    <label class="field" id="graph-queue-field">
+                      <span class="field-label">发送队列间隔（秒，&gt; 0）</span>
+                      <input class="input" id="graph-queue-interval" type="number" min="1" max="86400" step="1" />
+                    </label>
+                    <label class="field advanced-only" id="graph-queue-max-field">
+                      <span class="field-label">队列长度上限（条，0=不限）</span>
+                      <input class="input" id="graph-queue-max" type="number" min="0" max="100000" step="1" />
+                    </label>
+                    <label class="field" id="graph-digest-field">
+                      <span class="field-label">定时汇总周期（分钟，与每日定点二选一）</span>
+                      <input class="input" id="graph-digest-minutes" type="number" min="1" max="1440" step="1" />
+                    </label>
+                    <label class="field" id="graph-daily-field">
+                      <span class="field-label">每日定点汇总（HH:MM，可选）</span>
+                      <input class="input" id="graph-digest-daily" type="text" placeholder="例如 23:00" />
+                    </label>
+                    <label class="field field-check" id="graph-also-field">
+                      <input type="checkbox" id="graph-digest-also" /><span>汇总同时照常转发</span>
+                    </label>
+                    <label class="field advanced-only" id="graph-digest-preserve-field">
+                      <span class="field-label">保留原有聊天记录</span>
+                      <select class="select" id="graph-digest-preserve">
+                        <option value="inherit">继承全局</option>
+                        <option value="true">开启（记录单独发）</option>
+                        <option value="false">关闭（记录进汇总）</option>
+                      </select>
+                    </label>
+                    <div class="field advanced-only" id="graph-digest-content-field">
+                      <span class="field-label">进汇总池的内容类型 <span class="hint">不选 = 所有转发内容都进池</span></span>
+                      <div class="graph-ct-grid" id="graph-digest-content-types"></div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+              <details class="graph-section advanced-only" open>
+                <summary class="graph-section-title">过滤与名单</summary>
+                <div class="graph-section-body">
+                  <div class="form-grid graph-form-grid">
+                    <label class="field">
+                      <span class="field-label">消息过滤模式</span>
+                      <select class="select" id="graph-filter-mode">
+                        <option value="inherit">继承全局</option>
+                        <option value="off">不过滤</option>
+                        <option value="blacklist">黑名单</option>
+                        <option value="whitelist">白名单</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span class="field-label">用户黑白名单模式</span>
+                      <select class="select" id="graph-sender-filter-mode">
+                        <option value="inherit">继承全局</option>
+                        <option value="off">不过滤</option>
+                        <option value="blacklist">黑名单</option>
+                        <option value="whitelist">白名单</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field" id="graph-filter-patterns-field">
+                    <span class="field-label">过滤规则列表 <span class="hint">每行一条，regex: 前缀为正则；留空继承全局</span></span>
+                    <textarea class="textarea" id="graph-filter-patterns" rows="2" spellcheck="false"></textarea>
+                  </label>
+                  <label class="field" id="graph-sender-filter-list-field">
+                    <span class="field-label">用户名单 <span class="hint">每行一个 UID（见 /sid）；留空继承全局名单</span></span>
+                    <textarea class="textarea" id="graph-sender-filter-list" rows="2" spellcheck="false"></textarea>
+                  </label>
+                </div>
+              </details>
+              <details class="graph-section advanced-only" open>
+                <summary class="graph-section-title">媒体与增强</summary>
+                <div class="graph-section-body">
+                  <label class="field">
+                    <span class="field-label">发送媒体前先下载到本地</span>
+                    <select class="select" id="graph-download-media">
+                      <option value="inherit">继承全局</option>
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="field-label">高级 @：按昵称反查 @ 对象</span>
+                    <select class="select" id="graph-at-lookup">
+                      <option value="inherit">继承全局</option>
+                      <option value="true">开启</option>
+                      <option value="false">关闭</option>
+                    </select>
+                  </label>
+                  <div class="form-grid graph-form-grid">
+                    <label class="field field-check"><input type="checkbox" id="graph-use-proxy" /><span>媒体下载走代理</span></label>
+                  </div>
+                  <label class="field" id="graph-proxy-field">
+                    <span class="field-label">代理地址 <span class="hint">开代理后留空 = AstrBot 自带代理</span></span>
+                    <input class="input" id="graph-proxy-url" type="text" placeholder="http://127.0.0.1:7890 或 socks5://..." />
+                  </label>
+                </div>
+              </details>
               <div class="form-actions">
                 <button class="primary" type="submit">保存</button>
                 <button type="button" id="graph-duplicate">复制</button>
@@ -316,6 +333,25 @@
         <div class="modal-actions">
           <button id="modal-cancel" type="button">取消</button>
           <button class="primary" id="modal-ok" type="button">确定</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal" id="rule-move-modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="rule-move-title">
+        <h3 class="modal-title" id="rule-move-title">移动规则</h3>
+        <p class="modal-desc" id="rule-move-desc"></p>
+        <div class="rule-move-row">
+          <input class="input" id="rule-move-input" type="number" min="1" step="1" />
+          <button class="primary" id="rule-move-apply" type="button">移动</button>
+        </div>
+        <div class="rule-move-row">
+          <span class="hint">逐条移动</span>
+          <button class="rule-move-icon" id="rule-move-up" type="button" title="上移一位" aria-label="上移一位">↑</button>
+          <button class="rule-move-icon" id="rule-move-down" type="button" title="下移一位" aria-label="下移一位">↓</button>
+        </div>
+        <div class="modal-actions">
+          <button id="rule-move-close" type="button">关闭</button>
         </div>
       </div>
     </div>
