@@ -62,16 +62,16 @@
         <div class="empty" id="record-empty" hidden>
           <div class="empty-icon" aria-hidden="true">◌</div>
           <b>暂无转发记录</b>
-          <span>有消息被转发或进入队列后会在这里实时出现（保留最近 500 条，重启/重载后仍可查看）</span>
+          <span>有消息被转发或进入队列后会在这里出现</span>
         </div>
-        <p class="footnote">最近 500 条记录保存在插件数据目录，重启 / 重载后仍可查看；超过 500 条只丢弃最早的记录，新记录照常写入，「累计已发送 / 失败」是历史累计不受影响。图片 / 语音会尽量内联预览（图片可点击放大），视频点击弹窗播放。</p>
+        <p class="footnote">最近 500 条记录保存在插件数据目录，重启 / 重载后保留。</p>
       </section>
 
       <!-- ==================== 节点图 ==================== -->
       <section class="pane" data-tab="graph" id="panel-graph">
         <div class="toolbar">
           <button class="primary" id="btn-rule-add" type="button">＋ 新建规则</button>
-          <span class="hint">滚轮缩放、拖动空白平移、双击空白显示全部节点；拖节点整理位置，拖出口节点到另一来源可改来源；点击节点编辑，空白处收起。</span>
+          <span class="hint">滚轮缩放 · 拖空白平移 · 双击空白适应 · 点击节点编辑</span>
           <span class="spacer"></span>
           <span class="badge" id="graph-zoom-label">100%</span>
           <div class="mode-switch" id="panel-mode-switch" role="group" aria-label="规则编辑卡片字段模式">
@@ -87,14 +87,14 @@
                 <span>来源会话（每行一条 UMO）</span>
                 <button type="button" class="small umo-pick-btn" data-umo-pick="rule-sources">选择会话</button>
               </div>
-              <textarea class="textarea" id="rule-sources" rows="3" placeholder="aiocqhttp:GroupMessage:123456" spellcheck="false"></textarea>
+              <textarea class="textarea" id="rule-sources" rows="2" placeholder="aiocqhttp:GroupMessage:123456" spellcheck="false"></textarea>
             </div>
             <div class="field">
               <div class="field-label field-label-row">
                 <span>目标会话（每行一条 UMO）</span>
                 <button type="button" class="small umo-pick-btn" data-umo-pick="rule-targets">选择会话</button>
               </div>
-              <textarea class="textarea" id="rule-targets" rows="3" placeholder="aiocqhttp:GroupMessage:654321" spellcheck="false"></textarea>
+              <textarea class="textarea" id="rule-targets" rows="2" placeholder="aiocqhttp:GroupMessage:654321" spellcheck="false"></textarea>
             </div>
             <label class="field">
               <span class="field-label">备注（可选）</span>
@@ -120,7 +120,7 @@
             <div class="empty" id="graph-editor-empty">
               <div class="empty-icon" aria-hidden="true">◉</div>
               <b>选择一个节点</b>
-              <span>点击规则出口节点可改转发类型 / 内容类型 / 池子；点击来源节点可看它的全部出口</span>
+              <span>点击节点编辑</span>
             </div>
             <form class="graph-form" id="graph-form" hidden>
               <div class="graph-form-head">
@@ -291,7 +291,7 @@
         <div class="empty" id="queue-empty" hidden>
           <div class="empty-icon" aria-hidden="true">✓</div>
           <b>发送队列当前没有积压</b>
-          <span>队列间隔 &gt; 0 的规则会把消息先放进这里，按间隔逐条发出</span>
+          <span>队列间隔 &gt; 0 时消息会先在这里排队</span>
         </div>
       </section>
 
@@ -309,13 +309,12 @@
         <div class="empty" id="digest-empty" hidden>
           <div class="empty-icon" aria-hidden="true">◷</div>
           <b>暂无汇总池</b>
-          <span>规则设置汇总周期或每日定点后，消息会先攒在这里，到点合并成一条聊天记录</span>
+          <span>设置汇总周期或每日定点后，消息会先攒在这里</span>
         </div>
       </section>
       <!-- ==================== 全局设置 ==================== -->
       <section class="pane" data-tab="settings" id="panel-settings" hidden>
         <div class="toolbar">
-          <span class="hint">这些是全局默认 / 总开关；每条规则可在节点编辑面板按规则单独覆盖。</span>
           <span class="spacer"></span>
           <button class="primary" id="btn-settings-save" type="button">保存设置</button>
         </div>

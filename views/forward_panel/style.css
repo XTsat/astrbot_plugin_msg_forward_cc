@@ -1586,6 +1586,20 @@ body.is-resizing-page {
   gap: var(--sp-3);
 }
 
+.rule-form .form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.rule-form .textarea {
+  min-height: 58px;
+}
+
+@media (max-width: 720px) {
+  .rule-form .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

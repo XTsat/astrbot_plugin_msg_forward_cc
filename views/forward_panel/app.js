@@ -1097,7 +1097,7 @@ function renderQueue() {
       <div class="group-head">
         <span class="rule-id">${escapeHtml(group.rule_label || "?")}</span>
         <span class="item-title">${escapeHtml(group.rule_name || "未命名规则")}</span>
-        <span class="hint">${group.items.length} 条待发 · 拖动 ⋮⋮ 调整发送顺序</span>
+        <span class="hint">${group.items.length} 条待发 · 拖动排序</span>
       </div>
       <ul class="item-list drag-list">
         ${group.items.map(queueItemRow).join("")}
@@ -1182,7 +1182,7 @@ function renderDigest() {
       ? `<ul class="item-list drag-list" data-pool-key="${escapeHtml(pool.key)}">
            ${items.map((item) => poolItemRow(pool, item)).join("")}
          </ul>
-         <span class="hint">拖动 ⋮⋮ 调整发送顺序；到点按这里从上到下合并发出</span>`
+         <span class="hint">拖动排序</span>`
       : "";
     return `
       <li class="item digest-pool">
@@ -1607,7 +1607,7 @@ function syncRuleMoveModal() {
   const current = state.graphSelected.id;
   const total = state.rules.length;
   els.ruleMoveTitle.textContent = `移动规则 #${current}`;
-  els.ruleMoveDesc.textContent = `当前第 ${current} 条，共 ${total} 条；输入目标编号或逐条上下移动。`;
+  els.ruleMoveDesc.textContent = `第 ${current} / 共 ${total} 条`;
   els.ruleMoveInput.min = "1";
   els.ruleMoveInput.max = String(total);
   els.ruleMoveInput.value = String(current);
@@ -1697,7 +1697,7 @@ function renderGraphEditor() {
     els.graphForm.hidden = true;
     els.graphSourcePanel.hidden = false;
     els.graphSourceUmos.innerHTML = umoStack(group.sources);
-    els.graphSourceHint.textContent = `${group.rules.length} 条出口规则从这里出发；点规则可选中，拖 ⋮⋮ 可调整规则顺序`;
+    els.graphSourceHint.textContent = `${group.rules.length} 条规则 · 拖动排序`;
     els.graphSourceRules.innerHTML = group.rules.map((rule) => `
       <li class="source-rule" data-drag-id="${rule.id}">
         <span class="drag-handle" draggable="true" title="拖动调整规则顺序" aria-label="拖动调整规则顺序">⋮⋮</span>
@@ -2146,24 +2146,25 @@ async function openVideoMedia(el) {
 function settingsFieldHtml(field) {
   const key = escapeHtml(field.key);
   const label = escapeHtml(field.label || field.key);
-  const hint = field.hint ? `<span class="setting-hint">${escapeHtml(field.hint)}</span>` : "";
+  const hint = "";
+  const hintAttr = field.hint ? ` title="${escapeHtml(field.hint)}"` : "";
   const wide = field.wide ? " wide" : "";
   if (field.type === "bool") {
     return `
-      <label class="setting-item setting-check${wide}">
+      <label class="setting-item setting-check${wide}"${hintAttr}>
         <span class="setting-checkline">
           <input type="checkbox" data-setting-key="${key}"${field.value ? " checked" : ""} />
           <span class="field-label">${label}</span>
         </span>
-        ${hint}
+        
       </label>`;
   }
   if (field.type === "int") {
     return `
-      <label class="setting-item${wide}">
+      <label class="setting-item${wide}"${hintAttr}>
         <span class="field-label">${label}</span>
         <input class="input" type="number" data-setting-key="${key}" min="${Number(field.min ?? 0)}" max="${Number(field.max ?? 1000000)}" step="1" value="${escapeHtml(String(field.value ?? 0))}" />
-        ${hint}
+        
       </label>`;
   }
   if (field.type === "select") {
@@ -2173,10 +2174,10 @@ function settingsFieldHtml(field) {
       return `<option value="${escapeHtml(option)}"${selected}>${escapeHtml(text)}</option>`;
     }).join("");
     return `
-      <label class="setting-item${wide}">
+      <label class="setting-item${wide}"${hintAttr}>
         <span class="field-label">${label}</span>
         <select class="select" data-setting-key="${key}">${options}</select>
-        ${hint}
+        
       </label>`;
   }
   if (field.type === "content_types") {
@@ -2186,34 +2187,34 @@ function settingsFieldHtml(field) {
         ${escapeHtml(ct.label)}
       </button>`).join("");
     return `
-      <div class="setting-item${wide}">
+      <div class="setting-item${wide}"${hintAttr}>
         <span class="field-label">${label}</span>
         <div class="chips graph-ct-grid" data-setting-ct-group="${key}">${chips}</div>
-        ${hint}
+        
       </div>`;
   }
   if (field.type === "lines") {
     const text = Array.isArray(field.value) ? field.value.join("\n") : String(field.value || "");
     return `
-      <label class="setting-item${wide}">
+      <label class="setting-item${wide}"${hintAttr}>
         <span class="field-label">${label}</span>
         <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(text)}</textarea>
-        ${hint}
+        
       </label>`;
   }
   if (field.wide) {
     return `
-      <label class="setting-item${wide}">
+      <label class="setting-item${wide}"${hintAttr}>
         <span class="field-label">${label}</span>
         <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
-        ${hint}
+        
       </label>`;
   }
   return `
-    <label class="setting-item${wide}">
+    <label class="setting-item${wide}"${hintAttr}>
       <span class="field-label">${label}</span>
       <input class="input" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
-      ${hint}
+      
     </label>`;
 }
 
