@@ -44,6 +44,7 @@ const state = {
   defaultContentTypes: [],
   defaultCooldown: 0,
   settingsData: null,
+  settingsActiveGroup: 0,
   graphPositions: {},
   graphView: { scale: 1, tx: 0, ty: 0 },
   graphContentWidth: 0,
@@ -158,6 +159,7 @@ const els = {
   btnDigestClear: document.getElementById("btn-digest-clear"),
   digestPools: document.getElementById("digest-pools"),
   digestEmpty: document.getElementById("digest-empty"),
+  settingsTabs: document.getElementById("settings-tabs"),
   settingsGroups: document.getElementById("settings-groups"),
   settingsEmpty: document.getElementById("settings-empty"),
   btnSettingsSave: document.getElementById("btn-settings-save"),
@@ -907,12 +909,21 @@ function renderQueue() {
       sub: `媒体缓存保留 ${queue.retention_hours} 小时`,
       tone: queue.pending > 0 ? "warn" : "",
     },
-    { label: "媒体本地化", value: queue.localize_label || queue.localize_mode || "—", sub: "入队前处理策略" },
-    { label: "发送节奏", value: queue.pacing_label || queue.pacing_mode || "—", sub: "计时对象为批" },
+    {
+      label: "媒体本地化",
+      value: { auto: "自动", always: "全部本地化", off: "不本地化" }[queue.localize_mode] || "—",
+      sub: "入队前处理",
+    },
+    {
+      label: "发送节奏",
+      value: { finish: "发完再等间隔", start: "开始发送算间隔", per_message: "空闲直发 / 累加等" }[queue.pacing_mode] || "—",
+      sub: "计时对象为批",
+    },
     {
       label: "多目标同批",
-      value: queue.batch_label || (queue.batch_targets ? "开启" : "关闭"),
-      sub: "同一消息的多个目标一起发",
+      value: queue.batch_targets ? "开" : "关",
+      sub: "同一消息多目标一起发",
+      tone: queue.batch_targets ? "ok" : "warn",
     },
   ];
   els.queueStatus.innerHTML = cards.map(statCard).join("");
@@ -1990,11 +2001,21 @@ function renderSettings() {
   if (!els.settingsGroups || !els.settingsEmpty) return;
   els.settingsEmpty.hidden = groups.length > 0;
   if (groups.length === 0) {
+    if (els.settingsTabs) els.settingsTabs.innerHTML = "";
     els.settingsGroups.innerHTML = "";
     return;
   }
-  els.settingsGroups.innerHTML = groups.map((group) => `
-    <section class="settings-group">
+  let active = Number.isInteger(state.settingsActiveGroup) ? state.settingsActiveGroup : 0;
+  if (active < 0 || active >= groups.length) active = 0;
+  state.settingsActiveGroup = active;
+  if (els.settingsTabs) {
+    els.settingsTabs.innerHTML = groups.map((group, index) => `
+      <button type="button" class="settings-tab${index === active ? " on" : ""}" data-settings-tab="${index}">
+        ${escapeHtml(group.title || "")}
+      </button>`).join("");
+  }
+  els.settingsGroups.innerHTML = groups.map((group, index) => `
+    <section class="settings-group" data-settings-group="${index}"${index === active ? "" : " hidden"}>
       <h3 class="settings-group-title">${escapeHtml(group.title || "")}</h3>
       <div class="settings-grid">
         ${(group.fields || []).map(settingsFieldHtml).join("")}
@@ -2088,6 +2109,19 @@ function bindEvents() {
     renderGraphEditor();
   });
   els.btnSettingsSave.addEventListener("click", () => saveSettings());
+  els.settingsTabs.addEventListener("click", (event) => {
+    const tab = event.target.closest("button[data-settings-tab]");
+    if (!tab) return;
+    const index = Number(tab.dataset.settingsTab);
+    if (!Number.isInteger(index)) return;
+    state.settingsActiveGroup = index;
+    for (const button of els.settingsTabs.querySelectorAll("button[data-settings-tab]")) {
+      button.classList.toggle("on", Number(button.dataset.settingsTab) === index);
+    }
+    for (const panel of els.settingsGroups.querySelectorAll("[data-settings-group]")) {
+      panel.hidden = Number(panel.dataset.settingsGroup) !== index;
+    }
+  });
   els.settingsGroups.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip[data-setting-ct]");
     if (!chip) return;

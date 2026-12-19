@@ -1391,6 +1391,24 @@ input[type="checkbox"] {
   min-width: 0;
 }
 
+#panel-graph {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#panel-graph .graph-layout {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#panel-graph .graph-canvas {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: clamp(480px, 68vh, 820px);
+}
+
 .graph-canvas {
   position: relative;
   height: clamp(480px, 68vh, 820px);
@@ -1793,7 +1811,52 @@ body[data-panel-mode="simple"] .advanced-only {
 
 /* ============================ 8.5 全局设置 ============================ */
 
+.settings-layout {
+  display: flex;
+  gap: var(--sp-4);
+  align-items: flex-start;
+}
+
+.settings-tabs {
+  flex: 0 0 190px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  position: sticky;
+  top: var(--sp-4);
+}
+
+.settings-tab {
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  min-height: 34px;
+  padding: 0 var(--sp-3);
+  text-align: left;
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.settings-tab:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
+.settings-tab.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
 .settings-groups {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
@@ -1850,6 +1913,24 @@ body[data-panel-mode="simple"] .advanced-only {
 @media (max-width: 720px) {
   .graph-editor {
     width: min(360px, calc(100vw - 36px));
+  }
+}
+
+@media (max-width: 760px) {
+  .settings-layout {
+    flex-direction: column;
+  }
+
+  .settings-tabs {
+    position: static;
+    flex: 1 1 auto;
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .settings-groups {
+    width: 100%;
   }
 }
 
