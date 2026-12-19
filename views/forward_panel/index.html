@@ -48,6 +48,13 @@
             <button class="chip" type="button" data-status="failed">失败</button>
           </div>
           <span class="spacer"></span>
+          <div class="chips" id="record-layouts" role="group" aria-label="记录排列方式">
+            <button class="chip" type="button" data-layout="grid">网格</button>
+            <button class="chip on" type="button" data-layout="masonry">瀑布流</button>
+            <button class="chip" type="button" data-layout="list">列表</button>
+          </div>
+          <button class="chip" id="record-compact-toggle" type="button" aria-pressed="false">紧凑</button>
+          <button class="small ghost" id="btn-records-collapse-all" type="button">全部收起</button>
           <input class="input" id="record-search" type="search" placeholder="搜索摘要 / 来源 / 目标 / 规则" aria-label="搜索转发记录" />
           <button class="ghost danger" id="btn-records-clear" type="button">清空记录</button>
         </div>
@@ -55,7 +62,7 @@
         <div class="empty" id="record-empty" hidden>
           <div class="empty-icon" aria-hidden="true">◌</div>
           <b>暂无转发记录</b>
-          <span>有消息被转发或进入队列后会在这里实时出现（只保留本次运行最近 500 条事件）</span>
+          <span>有消息被转发或进入队列后会在这里实时出现（保留最近 500 条，重启/重载后仍可查看）</span>
         </div>
         <p class="footnote">最近 500 条记录保存在插件数据目录，重启 / 重载后仍可查看；超过 500 条只丢弃最早的记录，新记录照常写入，「累计已发送 / 失败」是历史累计不受影响。图片 / 语音会尽量内联预览（图片可点击放大），视频点击弹窗播放。</p>
       </section>
@@ -316,6 +323,7 @@
           <span>刷新页面或查看插件日志</span>
         </div>
       </section>
+      <div class="page-resizer" id="page-resizer" role="separator" aria-orientation="vertical" title="拖动调整页面宽度（双击恢复默认）"></div>
     </main>
 
     <div id="toast" aria-live="polite"></div>

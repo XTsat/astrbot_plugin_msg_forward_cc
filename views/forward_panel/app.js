@@ -45,6 +45,11 @@ const state = {
   defaultCooldown: 0,
   settingsData: null,
   settingsActiveGroup: 0,
+  shellWidth: null,
+  recordLayout: "masonry",
+  recordCompact: false,
+  recordLayoutLoaded: false,
+  masonryFrame: null,
   graphPositions: {},
   graphView: { scale: 1, tx: 0, ty: 0 },
   graphContentWidth: 0,
@@ -75,6 +80,7 @@ const els = {
   statusText: document.getElementById("status-text"),
   btnRefresh: document.getElementById("btn-refresh"),
   panelModeSwitch: document.getElementById("panel-mode-switch"),
+  pageResizer: document.getElementById("page-resizer"),
   stats: document.getElementById("stats"),
   tabs: document.getElementById("tabs"),
   tabRecordsCount: document.getElementById("tab-records-count"),
@@ -135,6 +141,9 @@ const els = {
   graphSourceHint: document.getElementById("graph-source-hint"),
   graphSourceRules: document.getElementById("graph-source-rules"),
   recordFilters: document.getElementById("record-filters"),
+  recordLayouts: document.getElementById("record-layouts"),
+  recordCompactToggle: document.getElementById("record-compact-toggle"),
+  btnRecordsCollapseAll: document.getElementById("btn-records-collapse-all"),
   recordSearch: document.getElementById("record-search"),
   btnRecordsClear: document.getElementById("btn-records-clear"),
   recordList: document.getElementById("record-list"),
@@ -421,6 +430,19 @@ async function loadState(options = {}) {
       : [];
     state.defaultCooldown = Number(data.default_cooldown || 0);
     state.umoInfo = { ...state.umoInfo, ...(data.umo_info || {}) };
+    const savedWidth = data.ui && Number(data.ui.shell_width);
+    if (state.shellWidth === null && Number.isFinite(savedWidth) && savedWidth >= 600) {
+      setShellWidth(savedWidth);
+    }
+    if (!state.recordLayoutLoaded) {
+      const savedLayout = data.ui && data.ui.records_layout;
+      if (RECORD_LAYOUTS.includes(savedLayout)) state.recordLayout = savedLayout;
+      if (data.ui && typeof data.ui.records_compact === "boolean") {
+        state.recordCompact = data.ui.records_compact;
+      }
+      state.recordLayoutLoaded = true;
+      applyRecordLayout();
+    }
     updateStatusPill();
     renderState();
   } catch (error) {
@@ -546,6 +568,7 @@ function groupRecordsByMessage(rows) {
         rules: new Map(),
         media: [],
         mediaRecordId: null,
+        contentTypes: new Set(),
         lastTs: 0,
       };
       map.set(key, group);
@@ -559,10 +582,19 @@ function groupRecordsByMessage(rows) {
       group.media = rec.media;
       group.mediaRecordId = rec.id;
     }
+    for (const key of rec.content_types || []) {
+      group.contentTypes.add(key);
+    }
     if ((rec.ts || 0) > group.lastTs) group.lastTs = rec.ts || 0;
     group.records.push(rec);
   }
-  return Array.from(map.values()).sort((a, b) => b.lastTs - a.lastTs);
+  const catalogKeys = (state.contentCatalog || []).map((ct) => ct.key);
+  return Array.from(map.values())
+    .map((group) => ({
+      ...group,
+      contentTypes: catalogKeys.filter((key) => group.contentTypes.has(key)),
+    }))
+    .sort((a, b) => b.lastTs - a.lastTs);
 }
 
 function recordOutcomeRow(rec, showRule) {
@@ -605,6 +637,11 @@ function recordMessageCard(group) {
     return parts.length ? `<span class="record-message-rule">${parts.join("")}</span>` : "";
   }).filter(Boolean).join("");
   const multiRules = group.rules.size > 1;
+  const typeBadges = (group.contentTypes || [])
+    .map((key) => {
+      const label = ((state.contentCatalog || []).find((ct) => ct.key === key) || {}).label || key;
+      return `<span class="record-message-type">${escapeHtml(label)}</span>`;
+    }).join("");
   const mediaHtml = group.mediaRecordId && group.media.length
     ? mediaItemsHtml(group.media, { record: group.mediaRecordId })
     : "";
@@ -615,11 +652,12 @@ function recordMessageCard(group) {
         <span class="record-message-rules">${ruleBadges || '<span class="muted">未匹配规则</span>'}</span>
         <span class="spacer"></span>
         <span class="hint">${escapeHtml(statParts.join(" · "))}</span>
-        <button class="small ghost" type="button" data-act="records-pool-toggle" data-pool-key="${escapeHtml(group.key)}">${collapsed ? "展开" : "收起"}</button>
+        <button class="small ghost" type="button" data-act="records-pool-toggle" data-pool-key="${escapeHtml(group.key)}" title="只收起 / 展开各出口结果">${collapsed ? "展开目标" : "收起目标"}</button>
       </div>
       <div class="record-message-source">
         <span class="route-side-label">来源</span>
         ${umoStack([group.source])}
+        ${typeBadges ? `<span class="record-message-types">${typeBadges}</span>` : ""}
       </div>
       <div class="record-message-summary">${escapeHtml(group.summary || "（无摘要）")}</div>
       ${mediaHtml}
@@ -627,6 +665,93 @@ function recordMessageCard(group) {
         ${group.records.map((rec) => recordOutcomeRow(rec, multiRules)).join("")}
       </ul>
     </li>`;
+}
+
+const RECORD_LAYOUTS = ["grid", "masonry", "list"];
+
+function applyRecordLayout() {
+  const layout = RECORD_LAYOUTS.includes(state.recordLayout) ? state.recordLayout : "grid";
+  state.recordLayout = layout;
+  if (els.recordList) {
+    for (const name of RECORD_LAYOUTS) els.recordList.classList.remove(`layout-${name}`);
+    els.recordList.classList.add(`layout-${layout}`);
+    els.recordList.classList.toggle("is-compact", Boolean(state.recordCompact));
+  }
+  if (els.recordLayouts) {
+    for (const chip of els.recordLayouts.querySelectorAll(".chip[data-layout]")) {
+      chip.classList.toggle("on", chip.dataset.layout === layout);
+    }
+  }
+  if (layout === "masonry") {
+    scheduleMasonryLayout();
+  } else {
+    clearMasonryStyles();
+  }
+  if (els.recordCompactToggle) {
+    els.recordCompactToggle.classList.toggle("on", Boolean(state.recordCompact));
+    els.recordCompactToggle.setAttribute("aria-pressed", state.recordCompact ? "true" : "false");
+  }
+}
+
+function clearMasonryStyles() {
+  const root = els.recordList;
+  if (!root) return;
+  root.style.height = "";
+  for (const card of root.querySelectorAll(":scope > .record-message")) {
+    card.style.position = "";
+    card.style.left = "";
+    card.style.top = "";
+    card.style.width = "";
+    card.style.margin = "";
+  }
+}
+
+function layoutRecordMasonry() {
+  const root = els.recordList;
+  if (!root) return;
+  if (state.recordLayout !== "masonry") {
+    clearMasonryStyles();
+    return;
+  }
+  if (!root.clientWidth) return;
+  const cards = Array.from(root.children).filter((el) => el.classList.contains("record-message"));
+  if (cards.length === 0) {
+    root.style.height = "";
+    return;
+  }
+  const gap = state.recordCompact ? 6 : 8;
+  const minWidth = state.recordCompact ? 320 : 420;
+  const width = root.clientWidth;
+  const columns = Math.max(1, Math.floor((width + gap) / (minWidth + gap)));
+  const columnWidth = Math.max(1, Math.floor((width - gap * (columns - 1)) / columns));
+  const heights = new Array(columns).fill(0);
+  for (const card of cards) {
+    card.style.position = "absolute";
+    card.style.width = `${columnWidth}px`;
+    card.style.margin = "0";
+    card.style.left = "0px";
+    card.style.top = "0px";
+    const height = card.offsetHeight;
+    let column = 0;
+    for (let index = 1; index < columns; index += 1) {
+      if (heights[index] < heights[column]) column = index;
+    }
+    const left = column * (columnWidth + gap);
+    const top = heights[column];
+    card.style.left = `${left}px`;
+    card.style.top = `${top}px`;
+    heights[column] = top + height + gap;
+  }
+  root.style.height = `${Math.max(0, Math.max(...heights) - gap)}px`;
+}
+
+function scheduleMasonryLayout() {
+  if (state.recordLayout !== "masonry") return;
+  if (state.masonryFrame !== null) cancelAnimationFrame(state.masonryFrame);
+  state.masonryFrame = requestAnimationFrame(() => {
+    state.masonryFrame = null;
+    layoutRecordMasonry();
+  });
 }
 
 function renderRecords() {
@@ -640,11 +765,23 @@ function renderRecords() {
   if (rows.length === 0) {
     els.recordList.innerHTML = "";
     observeRecordMedia(els.recordList);
+    updateRecordsCollapseButton([]);
+    clearMasonryStyles();
     return;
   }
   const groups = groupRecordsByMessage(rows);
   els.recordList.innerHTML = groups.map(recordMessageCard).join("");
   observeRecordMedia(els.recordList);
+  updateRecordsCollapseButton(groups);
+  scheduleMasonryLayout();
+}
+
+function updateRecordsCollapseButton(groups) {
+  if (!els.btnRecordsCollapseAll) return;
+  const allCollapsed = groups.length > 0
+    && groups.every((group) => state.collapsedRecordPools.has(group.key));
+  els.btnRecordsCollapseAll.disabled = groups.length === 0;
+  els.btnRecordsCollapseAll.textContent = allCollapsed ? "全部展开" : "全部收起";
 }
 
 const MEDIA_KIND_LABEL = { image: "图片", video: "视频", record: "语音", file: "文件" };
@@ -689,6 +826,8 @@ function renderRecordMedia(el, data) {
     node.title = "点击放大";
     node.classList.add("media-zoomable");
     node.addEventListener("click", () => openMediaModal(src, "image"));
+    node.addEventListener("load", () => scheduleMasonryLayout(), { once: true });
+    node.addEventListener("error", () => scheduleMasonryLayout(), { once: true });
   } else if (kind === "video") {
     node = document.createElement("video");
     node.controls = true;
@@ -1070,6 +1209,7 @@ const GRAPH_RULE_GAP = 200;
 const GRAPH_RULE_COL_GAP = 36;
 const GRAPH_GROUP_GAP = 48;
 const GRAPH_MIN_SCALE = 0.12;
+const GRAPH_FIT_MAX_SCALE = 1.35;
 const GRAPH_MAX_SCALE = 2.4;
 const GRAPH_WHEEL_ZOOM_SPEED = 0.0015;
 
@@ -1324,7 +1464,10 @@ function fitGraphView() {
   const pad = 12;
   const availW = Math.max(80, canvas.clientWidth - pad * 2);
   const availH = Math.max(80, canvas.clientHeight - pad * 2);
-  const scale = Math.min(1, Math.max(GRAPH_MIN_SCALE, Math.min(availW / width, availH / height)));
+  const scale = Math.min(
+    GRAPH_FIT_MAX_SCALE,
+    Math.max(GRAPH_MIN_SCALE, Math.min(availW / width, availH / height)),
+  );
   const freeX = Math.max(0, canvas.clientWidth - width * scale);
   const freeY = Math.max(0, canvas.clientHeight - height * scale);
   const view = state.graphView;
@@ -1739,6 +1882,74 @@ function renderState() {
 
 /* ---- 标签页与事件 ---- */
 
+const DEFAULT_SHELL_WIDTH = 1320;
+const MIN_SHELL_WIDTH = 720;
+
+function setShellWidth(width) {
+  const clientWidth = document.documentElement.clientWidth || window.innerWidth || DEFAULT_SHELL_WIDTH;
+  const maxWidth = Math.max(MIN_SHELL_WIDTH, clientWidth - 24);
+  const next = Math.max(MIN_SHELL_WIDTH, Math.min(maxWidth, Math.round(width)));
+  state.shellWidth = next;
+  document.documentElement.style.setProperty("--shell", `${next}px`);
+  relayoutAfterWidthChange();
+  return next;
+}
+
+function relayoutAfterWidthChange() {
+  // 宽度变化后瀑布流要按新列宽重排，节点图也要重新计算可视区域
+  scheduleMasonryLayout();
+  if (state.tab === "graph") {
+    if (!state.graphViewTouched) fitGraphView();
+    if (state.graphSelected && !els.graphEditor.hidden) {
+      positionGraphEditor(selectedGraphNode());
+    }
+  }
+}
+
+function saveShellWidth() {
+  if (!Number.isFinite(state.shellWidth)) return;
+  apiPost("panel/action", { action: "ui_prefs_update", shell_width: state.shellWidth })
+    .catch(() => {});
+}
+
+function bindPageResizer() {
+  const handle = els.pageResizer;
+  if (!handle) return;
+  let dragging = false;
+  const onMove = (event) => {
+    if (!dragging) return;
+    const clientWidth = document.documentElement.clientWidth || window.innerWidth || DEFAULT_SHELL_WIDTH;
+    const center = clientWidth / 2;
+    setShellWidth((event.clientX - center) * 2);
+  };
+  const stop = () => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("is-dragging");
+    document.body.classList.remove("is-resizing-page");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+    saveShellWidth();
+    if (state.tab === "graph") renderGraph();
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    dragging = true;
+    handle.classList.add("is-dragging");
+    document.body.classList.add("is-resizing-page");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  });
+  handle.addEventListener("dblclick", () => {
+    setShellWidth(DEFAULT_SHELL_WIDTH);
+    saveShellWidth();
+    if (state.tab === "graph") renderGraph();
+  });
+}
+
 function applyPanelMode(mode) {
   state.panelMode = mode === "complex" ? "complex" : "simple";
   document.body.dataset.panelMode = state.panelMode;
@@ -2136,6 +2347,33 @@ function bindEvents() {
     else state.collapsedRecordPools.add(key);
     state.recordSignature = "";
     renderRecords();
+  });
+
+  els.btnRecordsCollapseAll.addEventListener("click", () => {
+    const groups = groupRecordsByMessage(state.records);
+    const allCollapsed = groups.length > 0
+      && groups.every((group) => state.collapsedRecordPools.has(group.key));
+    for (const group of groups) {
+      if (allCollapsed) state.collapsedRecordPools.delete(group.key);
+      else state.collapsedRecordPools.add(group.key);
+    }
+    state.recordSignature = "";
+    renderRecords();
+  });
+
+  els.recordLayouts.addEventListener("click", (event) => {
+    const chip = event.target.closest(".chip[data-layout]");
+    if (!chip) return;
+    state.recordLayout = chip.dataset.layout;
+    applyRecordLayout();
+    apiPost("panel/action", { action: "ui_prefs_update", records_layout: state.recordLayout })
+      .catch(() => {});
+  });
+  els.recordCompactToggle.addEventListener("click", () => {
+    state.recordCompact = !state.recordCompact;
+    applyRecordLayout();
+    apiPost("panel/action", { action: "ui_prefs_update", records_compact: state.recordCompact })
+      .catch(() => {});
   });
 
   els.recordFilters.addEventListener("click", (event) => {
@@ -2584,6 +2822,10 @@ function bindEvents() {
     }
   });
 
+  window.addEventListener("resize", () => {
+    if (state.tab === "records") scheduleMasonryLayout();
+  });
+
   window.addEventListener("beforeunload", () => {
     stopPolling();
     if (state.searchTimer) clearTimeout(state.searchTimer);
@@ -2621,7 +2863,9 @@ async function main() {
     });
   }
   bindEvents();
+  bindPageResizer();
   applyPanelMode(state.panelMode);
+  applyRecordLayout();
   await refreshAll();
   startPolling();
 }

@@ -89,6 +89,7 @@
 html {
   -webkit-text-size-adjust: 100%;
   min-height: 100%;
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -334,6 +335,7 @@ input[type="checkbox"] {
 }
 
 .page {
+  position: relative;
   width: 100%;
   max-width: var(--shell);
   margin-inline: auto;
@@ -345,6 +347,39 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: var(--sp-5);
   min-height: calc(100vh - 108px);
+}
+
+.page-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 12px;
+  height: 100%;
+  z-index: 25;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.page-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.page-resizer:hover::after,
+.page-resizer.is-dragging::after {
+  background: var(--accent-soft-line);
+}
+
+body.is-resizing-page {
+  cursor: col-resize;
+  user-select: none;
 }
 
 /* ============================ 4. 通用件 ============================ */
@@ -518,6 +553,15 @@ input[type="checkbox"] {
   min-width: 0;
 }
 
+#panel-records > .toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  padding: var(--sp-2) 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
 .chips {
   display: inline-flex;
   gap: 2px;
@@ -617,6 +661,80 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+}
+
+/* 宽屏时列表自动分栏，不把单张卡片拉成一整行长条 */
+.record-list,
+#queue-entries,
+#digest-pools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
+  align-items: start;
+}
+
+.record-list.layout-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr));
+  align-items: start;
+}
+
+.record-list.layout-masonry {
+  display: block;
+  position: relative;
+}
+
+.record-list.layout-masonry > .record-message {
+  position: absolute;
+  margin: 0;
+}
+
+.record-list.layout-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.record-list.layout-list > .record-message {
+  width: 100%;
+}
+
+.record-list.layout-grid.is-compact {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: var(--sp-2);
+}
+
+.record-list.layout-list.is-compact {
+  gap: var(--sp-2);
+}
+
+.record-list.is-compact > .record-message {
+  padding: var(--sp-2);
+  gap: var(--sp-1);
+}
+
+.record-list.is-compact .record-message-summary {
+  font-size: var(--fs-sm);
+}
+
+.record-list.is-compact .record-outcome {
+  padding: 4px var(--sp-2);
+}
+
+.record-list.is-compact .record-media-item {
+  max-width: 160px;
+}
+
+.record-list.is-compact .record-media-item img {
+  max-width: 140px;
+  max-height: 100px;
+}
+
+@media (max-width: 720px) {
+  .record-list,
+  #queue-entries,
+  #digest-pools {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .item {
@@ -919,6 +1037,21 @@ input[type="checkbox"] {
   gap: 4px;
   font-weight: 600;
   font-size: var(--fs-sm);
+}
+
+.record-message-types {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.record-message-type {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 18px;
 }
 
 .record-message-source {

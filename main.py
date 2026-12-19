@@ -38,6 +38,8 @@ class MsgForward(star.Star):
         self.digest_file = self.data_dir / "digest.json"
         # 转发记录（面板用）：落盘保存，重启/重载后仍能查看
         self.records_file = self.data_dir / "records.json"
+        # 面板界面偏好（如拖动后的页面宽度）：重启/刷新后仍保留
+        self.panel_ui_file = self.data_dir / "panel_ui.json"
 
         # 队列媒体缓存目录：AstrBot data 目录下持久化子目录（重启/重载不丢文件）
         media_mod._MEDIA_CACHE_DIR = self.data_dir / "media"
@@ -2108,6 +2110,9 @@ class MsgForward(star.Star):
 
     async def api_panel_settings(self) -> object:
         return await _panel._api_settings(self)
+
+    async def api_panel_umos(self) -> object:
+        return await _panel._api_umos(self)
 
     async def api_panel_records(self) -> object:
         return await _panel._api_records(self)

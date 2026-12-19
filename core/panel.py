@@ -28,6 +28,7 @@ from ..domain.constants import (
     _PANEL_VIDEO_INLINE_MAX_BYTES,
     CONTENT_TYPES,
 )
+from ..utils.jsonio import load_json, save_json
 from .config import _normalize_daily_at
 from .content import _content_types_for, _digest_types_for
 from .digest import (
@@ -52,6 +53,7 @@ from .queue import (
 from .tracker import (
     _chain_media,
     _chain_summary,
+    _record_content_types,
     _rule_label_for_key,
     _track_clear,
     _track_mark,
@@ -553,6 +555,85 @@ def _panel_stats(self) -> dict:
     }
 
 
+_RECORD_LAYOUTS = ("grid", "masonry", "list")
+_RECORD_LAYOUT_ALIASES = {"compact": "grid", "masonry-compact": "masonry"}
+
+
+def _panel_ui_load(self) -> dict:
+    """读面板界面偏好（拖动后的页面宽度 shell_width、转发记录排列方式）。"""
+    path = getattr(self, "panel_ui_file", None)
+    if path is None:
+        return {}
+    file_path = Path(path)
+    try:
+        if not file_path.exists():
+            return {}
+        data = load_json(file_path)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取面板界面偏好失败：{e}")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict = {}
+    try:
+        width = int(data.get("shell_width") or 0)
+    except (TypeError, ValueError):
+        width = 0
+    if 600 <= width <= 8000:
+        out["shell_width"] = width
+    layout = str(data.get("records_layout") or "").strip().lower()
+    legacy_compact = layout in _RECORD_LAYOUT_ALIASES
+    if legacy_compact:
+        layout = _RECORD_LAYOUT_ALIASES[layout]
+    if layout in _RECORD_LAYOUTS:
+        out["records_layout"] = layout
+    compact = data.get("records_compact")
+    if isinstance(compact, bool):
+        out["records_compact"] = compact
+    elif legacy_compact:
+        out["records_compact"] = True
+    return out
+
+
+def _panel_ui_save(self, prefs: dict) -> None:
+    path = getattr(self, "panel_ui_file", None)
+    if path is None:
+        return
+    try:
+        file_path = Path(path)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        save_json(file_path, prefs)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 保存面板界面偏好失败：{e}")
+
+
+def _act_ui_prefs_update(self, body: dict) -> str:
+    prefs = _panel_ui_load(self)
+    if "shell_width" in body:
+        raw = body.get("shell_width")
+        try:
+            width = int(raw)
+        except (TypeError, ValueError):
+            raise PanelActionError("页面宽度不合法")
+        if width < 600 or width > 8000:
+            raise PanelActionError("页面宽度需在 600–8000 之间")
+        prefs["shell_width"] = width
+    if "records_layout" in body:
+        layout = str(body.get("records_layout") or "").strip().lower()
+        if layout in _RECORD_LAYOUT_ALIASES:
+            layout = _RECORD_LAYOUT_ALIASES[layout]
+            prefs["records_compact"] = True
+        if layout not in _RECORD_LAYOUTS:
+            raise PanelActionError("记录排列方式不合法")
+        prefs["records_layout"] = layout
+    if "records_compact" in body:
+        prefs["records_compact"] = bool(body.get("records_compact"))
+    if not prefs:
+        raise PanelActionError("缺少面板偏好")
+    _panel_ui_save(self, prefs)
+    return "✅ 面板偏好已保存"
+
+
 def _panel_state(self) -> dict:
     """面板一次轮询所需的全部状态：统计 + 规则 + 发送队列 + 定时汇总池。"""
     return {
@@ -561,6 +642,7 @@ def _panel_state(self) -> dict:
         "rules": _rule_rows(self),
         "queue": _queue_state(self),
         "digest": _digest_state(self),
+        "ui": _panel_ui_load(self),
         "default_cooldown": int(self._conf_get("default_cooldown_seconds", 0) or 0),
         "content_types": [{"key": key, "label": label} for key, label in CONTENT_TYPES.items()],
         "default_content_types_keys": [
@@ -1267,6 +1349,8 @@ async def _dispatch_action(self, action: str, body: dict) -> str:
     """按动作名分派面板操作（写操作只接受这一份白名单，其余一律拒绝）。"""
     if action == "settings_update":
         return _act_settings_update(self, body)
+    if action == "ui_prefs_update":
+        return _act_ui_prefs_update(self, body)
     if action == "rule_add":
         return _act_rule_add(self, body)
     if action == "rule_toggle":
@@ -1342,6 +1426,61 @@ async def _api_settings(self) -> object:
         return error_response("读取全局设置失败，请查看插件日志", status_code=500)
 
 
+async def _api_umos(self) -> object:
+    """GET 已知会话列表（来源 / 目标选择器）：AstrBot 记录过的会话别名 + 当前规则里出现的 UMO。"""
+    from astrbot.api.web import error_response, json_response
+
+    try:
+        labels = _platform_label_map(self)
+        entries: dict[str, dict] = {}
+
+        def _add(umo: str, auto_name: str = "", user_alias: str = "") -> None:
+            raw = str(umo or "").strip()
+            if not raw or raw in entries:
+                return
+            info = _parse_umo(raw)
+            info["platform_label"] = _platform_umo_label(self, info["platform"], labels)
+            info["auto_name"] = str(auto_name or "").strip()
+            info["user_alias"] = str(user_alias or "").strip()
+            info["display_name"] = info["user_alias"] or info["auto_name"]
+            info["name"] = info["display_name"] or info["session_id"] or raw
+            entries[raw] = info
+
+        aliases = []
+        try:
+            getter = getattr(self.context, "get_db", None)
+            db = getter() if callable(getter) else None
+            fetch = getattr(db, "get_umo_aliases", None) if db is not None else None
+            if callable(fetch):
+                try:
+                    aliases = await fetch() or []
+                except TypeError:
+                    aliases = await fetch(None) or []
+        except Exception as e:
+            logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 读取会话列表失败：{e}")
+            aliases = []
+        for alias in aliases or ():
+            _add(
+                str(getattr(alias, "umo", "") or ""),
+                str(getattr(alias, "auto_name", "") or ""),
+                str(getattr(alias, "user_alias", "") or ""),
+            )
+        # 当前规则 / 队列 / 汇总池里出现过的 UMO 也补进来（即使数据库还没有别名）
+        for umo in _state_umos(_panel_state(self)):
+            _add(umo)
+        rows = sorted(
+            entries.values(),
+            key=lambda row: (
+                (row.get("display_name") or row.get("name") or "").casefold(),
+                row.get("umo", ""),
+            ),
+        )
+        return json_response({"umos": rows})
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 读取会话列表异常: {e}")
+        return error_response("读取会话列表失败，请查看插件日志", status_code=500)
+
+
 async def _api_records(self) -> object:
     """GET 转发记录：limit / status / keyword 查询参数全部可选。"""
     from astrbot.api.web import error_response, json_response, request
@@ -1392,6 +1531,7 @@ async def _api_records(self) -> object:
                 f"{rule_key or item.get('rule_label') or ''}=>{item.get('target') or ''}"
             )
             media = record.get("media") or []
+            item["content_types"] = _record_content_types(str(record.get("summary") or ""), media)
             # 本地路径 / 远程 URL 不出现在接口里，只给前端索引与类别，内容走 /panel/media
             item["media"] = [
                 {
@@ -1544,6 +1684,7 @@ def _register_view_apis(self) -> None:
     base = f"/{_PLUGIN_NAME}"
     register(f"{base}/panel/state", self.api_panel_state, ["GET"], "转发面板：规则 / 队列 / 汇总池状态")
     register(f"{base}/panel/settings", self.api_panel_settings, ["GET"], "转发面板：全局设置")
+    register(f"{base}/panel/umos", self.api_panel_umos, ["GET"], "转发面板：已知会话列表")
     register(f"{base}/panel/records", self.api_panel_records, ["GET"], "转发面板：最近转发记录")
     register(f"{base}/panel/media", self.api_panel_media, ["GET"], "转发面板：记录里的媒体预览")
     register(f"{base}/panel/action", self.api_panel_action, ["POST"], "转发面板：规则与队列操作")

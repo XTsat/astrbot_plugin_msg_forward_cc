@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -70,6 +71,41 @@ def _component_summary(comp) -> str:
         if isinstance(comp, cls):
             return label
     return f"[{_comp_type_name(comp)}]"
+
+
+_RECORD_TYPE_ORDER = ("plain", "command", "image", "face", "record", "video", "file", "at", "forward", "other")
+_RECORD_TAG_TYPES = {
+    "图片": "image",
+    "语音": "record",
+    "视频": "video",
+    "表情": "face",
+    "@提及": "at",
+    "聊天记录": "forward",
+    "文件": "file",
+}
+_RECORD_MEDIA_TYPES = {"image": "image", "video": "video", "record": "record", "file": "file"}
+
+
+def _record_content_types(summary: str, media=None) -> list[str]:
+    """从摘要占位符 / 媒体线索推断一条记录命中的内容类型（供面板标签展示）。
+
+    不是重新解析消息链，而是沿用 `_chain_summary` 已经生成的 `[图片]` / `[聊天记录]`
+    等占位符；旧记录落盘没有内容类型字段时也能补出展示用的类型。"""
+    text = str(summary or "")
+    found: set[str] = set()
+    tags = re.findall(r"\[([^\]]+)\]", text)
+    for tag in tags:
+        name = str(tag).split(":", 1)[0].strip()
+        found.add(_RECORD_TAG_TYPES.get(name, "other"))
+    stripped = re.sub(r"\[[^\]]*\]", " ", text).strip()
+    if stripped and stripped not in ("（无摘要）", "—", "-"):
+        found.add("plain")
+    for item in media or ():
+        if isinstance(item, dict):
+            key = _RECORD_MEDIA_TYPES.get(str(item.get("kind") or ""))
+            if key:
+                found.add(key)
+    return [key for key in _RECORD_TYPE_ORDER if key in found]
 
 
 def _chain_summary(chain, limit: int = _TRACK_SUMMARY_LIMIT) -> str:
