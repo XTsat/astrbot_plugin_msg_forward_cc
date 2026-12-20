@@ -54,6 +54,7 @@ const state = {
   umoPickerUmos: [],
   umoPickerSelected: new Set(),
   graphPositions: {},
+  graphDragged: new Set(),
   graphView: { scale: 1, tx: 0, ty: 0 },
   graphContentWidth: 0,
   graphContentHeight: 0,
@@ -1216,8 +1217,9 @@ function renderDigest() {
 const GRAPH_SOURCE_X = 28;
 const GRAPH_RULE_X = 420;
 const GRAPH_TOP = 24;
-const GRAPH_RULE_GAP = 200;
-const GRAPH_RULE_COL_GAP = 36;
+// 同一个目标的规则竖着紧贴排（只留一条细缝），不同目标之间空得明显一点
+const GRAPH_RULE_STACK_GAP = 8;
+const GRAPH_CLUSTER_GAP = 34;
 const GRAPH_GROUP_GAP = 48;
 const GRAPH_MIN_SCALE = 0.12;
 const GRAPH_FIT_MAX_SCALE = 1.35;
@@ -1227,6 +1229,54 @@ const GRAPH_WHEEL_ZOOM_SPEED = 0.0015;
 function graphGroupKey(rule) {
   const sources = (rule.sources || []).map((umo) => String(umo || "").trim()).filter(Boolean);
   return sources.slice().sort().join("\n") || "__none__";
+}
+
+function graphTargetKey(rule) {
+  const targets = (rule.targets || []).map((umo) => String(umo || "").trim()).filter(Boolean);
+  return targets.slice().sort().join("\n") || "__none__";
+}
+
+function graphLayoutRules(rules) {
+  // 只把「同目标的规则」往一起挪：目标独有的规则保持原有先后，
+  // 共用目标的几条规则紧跟在该簇第一条的位置，避免整组顺序被重排
+  const byKey = new Map();
+  for (const rule of rules) {
+    const key = graphTargetKey(rule);
+    const list = byKey.get(key) || [];
+    list.push(rule);
+    byKey.set(key, list);
+  }
+  const emitted = new Set();
+  const ordered = [];
+  for (const rule of rules) {
+    const key = graphTargetKey(rule);
+    const cluster = byKey.get(key) || [];
+    if (cluster.length < 2) {
+      ordered.push(rule);
+      continue;
+    }
+    if (emitted.has(key)) continue;
+    emitted.add(key);
+    ordered.push(...cluster);
+  }
+  return ordered;
+}
+
+function graphLayoutClusters(rules) {
+  // 画布上的竖向分组：同目标的规则合成一簇竖着紧贴，簇与簇之间空开
+  const byKey = new Map();
+  const ordered = [];
+  for (const rule of graphLayoutRules(rules)) {
+    const key = graphTargetKey(rule);
+    let cluster = byKey.get(key);
+    if (!cluster) {
+      cluster = { key, rules: [] };
+      byKey.set(key, cluster);
+      ordered.push(cluster);
+    }
+    cluster.rules.push(rule);
+  }
+  return ordered;
 }
 
 function buildGraphGroups() {
@@ -1260,25 +1310,25 @@ function buildGraphGroups() {
 }
 
 function computeGraphDefaultPositions(groups) {
+  // 首帧估算位置：真实高度要等节点渲染完才知道，渲染后会由 applyGraphStackLayout 精排
   const positions = {};
   let y = GRAPH_TOP;
   for (const group of groups) {
-    // 出口规则多的组排成两列，避免整张图又高又窄、适应窗口时缩得太小
-    const ruleCols = group.rules.length >= 3 ? 2 : 1;
-    const ruleRows = Math.max(1, Math.ceil(group.rules.length / ruleCols));
-    const blockHeight = Math.max(ruleRows * GRAPH_RULE_GAP, 150);
+    const clusters = graphLayoutClusters(group.rules);
+    const estimatedRule = 150;
+    let cursor = 0;
+    for (const cluster of clusters) {
+      cluster.rules.forEach((rule) => {
+        positions[`rule:${rule.id}`] = { x: GRAPH_RULE_X, y: y + cursor };
+        cursor += estimatedRule + GRAPH_RULE_STACK_GAP;
+      });
+      cursor += GRAPH_CLUSTER_GAP;
+    }
+    const blockHeight = Math.max(cursor - GRAPH_CLUSTER_GAP, 150);
     positions[`group:${group.key}`] = {
       x: GRAPH_SOURCE_X,
       y: y + Math.max(0, (blockHeight - 90) / 2),
     };
-    group.rules.forEach((rule, index) => {
-      const col = index % ruleCols;
-      const row = Math.floor(index / ruleCols);
-      positions[`rule:${rule.id}`] = {
-        x: GRAPH_RULE_X + col * (330 + GRAPH_RULE_COL_GAP),
-        y: y + row * GRAPH_RULE_GAP,
-      };
-    });
     y += blockHeight + GRAPH_GROUP_GAP;
   }
   return positions;
@@ -1292,6 +1342,41 @@ function ensureGraphPositions(groups) {
   }
   state.graphPositions = merged;
   return merged;
+}
+
+function applyGraphStackLayout(groups) {
+  // 节点渲染完才知道真实高度：这里按实测高度把同目标的规则竖着紧贴排好，
+  // 手动拖过的节点保持用户位置，不参与自动堆叠
+  const nodeOf = (ruleId) => els.graphNodes.querySelector(`.gnode-rule[data-rule-id="${ruleId}"]`);
+  const dragged = state.graphDragged;
+  let y = GRAPH_TOP;
+  for (const group of groups) {
+    const clusters = graphLayoutClusters(group.rules);
+    const groupTop = y;
+    for (const cluster of clusters) {
+      for (const rule of cluster.rules) {
+        const node = nodeOf(rule.id);
+        if (!node) continue;
+        const height = node.offsetHeight || 150;
+        if (!dragged.has(`rule:${rule.id}`)) {
+          node.style.left = `${GRAPH_RULE_X}px`;
+          node.style.top = `${y}px`;
+          state.graphPositions[`rule:${rule.id}`] = { x: GRAPH_RULE_X, y };
+        }
+        y += height + GRAPH_RULE_STACK_GAP;
+      }
+      // 簇内最后一颗后面不按细缝算，换成簇间距
+      y += GRAPH_CLUSTER_GAP - GRAPH_RULE_STACK_GAP;
+    }
+    const blockHeight = Math.max(y - GRAPH_CLUSTER_GAP - groupTop, 150);
+    const sourceNode = els.graphNodes.querySelector(`.gnode-source[data-group-id="${group.id}"]`);
+    if (sourceNode && !dragged.has(`group:${group.key}`)) {
+      const sourceY = groupTop + Math.max(0, (blockHeight - (sourceNode.offsetHeight || 90)) / 2);
+      sourceNode.style.top = `${sourceY}px`;
+      state.graphPositions[`group:${group.key}`] = { x: GRAPH_SOURCE_X, y: sourceY };
+    }
+    y = groupTop + blockHeight + GRAPH_GROUP_GAP;
+  }
 }
 
 function graphSourceNode(group, pos) {
@@ -1413,6 +1498,8 @@ function renderGraph() {
     }
   }
   els.graphNodes.innerHTML = parts.join("");
+  // 节点真实高度到手后再精排：同目标的规则竖着紧贴成一组
+  applyGraphStackLayout(groups);
   let maxRight = 0;
   let maxBottom = 0;
   for (const el of els.graphNodes.querySelectorAll(".gnode")) {
@@ -1698,6 +1785,7 @@ function renderGraphEditor() {
     els.graphSourcePanel.hidden = false;
     els.graphSourceUmos.innerHTML = umoStack(group.sources);
     els.graphSourceHint.textContent = `${group.rules.length} 条规则 · 拖动排序`;
+    // 列表按全局规则编号顺序（拖动排序写回的是全局顺序，不能按画布聚拢后的顺序排）
     els.graphSourceRules.innerHTML = group.rules.map((rule) => `
       <li class="source-rule" data-drag-id="${rule.id}">
         <span class="drag-handle" draggable="true" title="拖动调整规则顺序" aria-label="拖动调整规则顺序">⋮⋮</span>
@@ -1817,6 +1905,8 @@ function beginGraphDrag(event, node) {
     const rawDy = moveEvent.clientY - drag.startY;
     if (!drag.moved && Math.abs(rawDx) + Math.abs(rawDy) < 4) return;
     drag.moved = true;
+    // 拖过的节点从此按用户摆放处理，不再被自动堆叠覆盖
+    state.graphDragged.add(positionKey);
     state.graphViewTouched = true;
     const scale = state.graphView.scale || 1;
     const dx = rawDx / scale;
@@ -2623,6 +2713,7 @@ function bindEvents() {
   });
   els.btnGraphReset.addEventListener("click", () => {
     state.graphPositions = {};
+    state.graphDragged = new Set();
     state.graphViewTouched = false;
     renderGraph();
   });
