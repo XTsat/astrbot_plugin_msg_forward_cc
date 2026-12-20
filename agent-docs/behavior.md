@@ -87,7 +87,7 @@
 
 ## WebUI 转发面板（`views/forward_panel/`）
 
-插件详情页里的独立页面（`metadata.yaml` 的 `views` 声明显示名「转发面板」），能力与聊天命令对应，入口在 WebUI 而非聊天：
+插件详情页里的独立页面（`metadata.yaml` 的 `views` 声明显示名「跨平台消息转发」，与插件 `display_name` 同名），能力与聊天命令对应，入口在 WebUI 而非聊天：
 
 | 标签页 | 能做什么 |
 |------|------|

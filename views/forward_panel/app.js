@@ -418,10 +418,14 @@ async function promptText(title, desc, value = "", confirmText = "保存") {
 /* ---- 状态加载 ---- */
 
 function setStatus(kind, text) {
+  // 正常运行时不留状态标签（标题旁边不需要再重复一句「运行中」），
+  // 只在暂停 / 连不上这类需要提醒时才显示
+  const visible = kind !== "ok" && Boolean(text);
   els.statusPill.classList.toggle("is-ok", kind === "ok");
   els.statusPill.classList.toggle("is-warn", kind === "warn");
   els.statusPill.classList.toggle("is-bad", kind === "bad");
-  els.statusText.textContent = text;
+  els.statusPill.hidden = !visible;
+  els.statusText.textContent = text || "";
 }
 
 function updateStatusPill() {
@@ -3060,7 +3064,12 @@ function applyContext(context) {
   if (context && typeof context.isDark === "boolean") {
     document.documentElement.dataset.theme = context.isDark ? "dark" : "light";
   }
-  const title = t("views.forward_panel.title", "转发面板");
+  // 页面顶部用插件名（宿主下发的 displayName）；声明里的 views.title 与插件
+  // display_name 同名，取不到上下文时两者回落成同一个名字
+  const pluginName = context && typeof context.displayName === "string"
+    ? context.displayName.trim()
+    : "";
+  const title = pluginName || t("views.forward_panel.title", "跨平台消息转发");
   if (els.panelTitle) els.panelTitle.textContent = title;
   document.title = title;
 }

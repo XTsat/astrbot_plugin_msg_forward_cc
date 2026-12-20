@@ -127,7 +127,7 @@ astrbot_plugin_msg_forward_cc/
 │   ├── tracker.py           # 转发记录追踪（内存环形缓冲、消息链摘要）
 │   └── panel.py             # WebUI 转发面板后端：状态汇总、记录查询、操作分发、路由注册
 ├── views/
-│   └── forward_panel/       # 转发面板：index.html / app.js / style.css（零构建）
+│   └── forward_panel/       # 转发面板：index.html / app.js / style.css / logo.png（零构建）
 ├── .astrbot-plugin/i18n/    # 视图标题多语言：zh-CN.json / en-US.json
 └── tests/                   # conftest 以包形式导入（见下）
 ```
