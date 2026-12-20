@@ -503,11 +503,12 @@ function stopPolling() {
 /* ---- 渲染：概览与标签计数 ---- */
 
 function statCard(card) {
+  const sub = card.sub ? `<div class="stat-sub">${escapeHtml(card.sub)}</div>` : "";
   return `
     <div class="stat ${card.tone || ""}">
       <div class="stat-label">${escapeHtml(card.label)}</div>
       <div class="stat-value">${escapeHtml(card.value)}</div>
-      <div class="stat-sub">${escapeHtml(card.sub || "")}</div>
+      ${sub}
     </div>`;
 }
 
@@ -526,31 +527,27 @@ function renderStats() {
     {
       label: "转发规则",
       value: `${stats.rules_enabled}/${stats.rules_total}`,
-      sub: `启用 ${stats.rules_enabled} 条 · 共 ${stats.rules_total} 条`,
       tone: "info",
     },
     {
       label: "发送队列积压",
       value: String(stats.queue_pending ?? 0),
-      sub: stats.queue_paused ? "队列已暂停" : "按间隔逐条发送",
+      sub: stats.queue_paused ? "已暂停" : "",
       tone: stats.queue_paused ? "warn" : "",
     },
     {
       label: "定时汇总待发",
       value: String(stats.digest_pending ?? 0),
-      sub: "各汇总池合计",
       tone: stats.digest_pending > 0 ? "info" : "",
     },
     {
       label: "累计已发送",
       value: String(stats.sent ?? 0),
-      sub: "历史累计（含已滚出的记录）",
       tone: "ok",
     },
     {
       label: "累计失败",
       value: String(stats.failed ?? 0),
-      sub: stats.failed > 0 ? "历史累计 · 点「失败」筛选查看" : "历史累计 · 暂无失败",
       tone: stats.failed > 0 ? "bad" : "",
     },
   ];
@@ -1039,16 +1036,14 @@ function renderQueue() {
     {
       label: "队列总开关",
       value: queue.enabled ? "已启用" : "已停用",
-      sub: queue.enabled ? "按间隔逐条发送" : "所有规则立即转发",
       tone: queue.enabled ? "ok" : "warn",
     },
     {
       label: "消费状态",
       value: queue.paused ? "已暂停" : "运行中",
-      sub: queue.paused ? "积压暂不发送" : "worker 正常消费",
       tone: queue.paused ? "warn" : "ok",
     },
-    { label: "默认间隔", value: formatSeconds(queue.default_interval), sub: "规则未单独设置时继承" },
+    { label: "默认间隔", value: formatSeconds(queue.default_interval), sub: "规则未设置时继承" },
     {
       label: "队列总上限",
       value: queue.max_size > 0 ? `${queue.max_size} 条` : "无限制",
@@ -1063,17 +1058,14 @@ function renderQueue() {
     {
       label: "媒体本地化",
       value: { auto: "自动", always: "全部本地化", off: "不本地化" }[queue.localize_mode] || "—",
-      sub: "入队前处理",
     },
     {
       label: "发送节奏",
       value: { finish: "发完再等间隔", start: "开始发送算间隔", per_message: "空闲直发 / 累加等" }[queue.pacing_mode] || "—",
-      sub: "计时对象为批",
     },
     {
       label: "多目标同批",
       value: queue.batch_targets ? "开" : "关",
-      sub: "同一消息多目标一起发",
       tone: queue.batch_targets ? "ok" : "warn",
     },
   ];
@@ -1138,15 +1130,13 @@ function renderDigest() {
     {
       label: "汇总总开关",
       value: digest.enabled ? "已启用" : "已停用",
-      sub: digest.enabled ? "周期内消息先攒着" : "所有规则按普通流程转发",
       tone: digest.enabled ? "ok" : "warn",
     },
-    { label: "默认周期", value: formatMinutes(digest.default_minutes), sub: "规则未单独设置时继承" },
-    { label: "合并门槛", value: `${digest.min_count} 条`, sub: "少于门槛也按汇总记录发出" },
+    { label: "默认周期", value: formatMinutes(digest.default_minutes), sub: "规则未设置时继承" },
+    { label: "合并门槛", value: `${digest.min_count} 条`, sub: "不足也照常合并" },
     {
       label: "汇总提示",
       value: digest.summary_label || digest.summary_mode || "—",
-      sub: "记录内第一条 / 单独一条 / 不显示",
     },
     {
       label: "待发消息",
