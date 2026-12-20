@@ -289,7 +289,7 @@ def _queue_rule_table_lines(self) -> list:
 
 
 def _queue_status_text(self) -> str:
-    """生成发送队列完整状态文本（含总开关/消费状态/配置 + 各规则队列表格）。
+    """生成发送队列完整状态文本（含总开关/发送状态/配置 + 各规则队列表格）。
 
     供 /mf queue status 命令与 LLM 工具 msg_forward 复用，避免两处文案漂移。"""
     enabled = bool(self._conf_get("queue_enabled", True))
@@ -303,7 +303,7 @@ def _queue_status_text(self) -> str:
     lines = [
         "📋 发送队列状态：",
         f"  总开关：{'🟢 已启用' if enabled else '⛔ 已停用'}",
-        f"  消费状态：{'⏸️ 已暂停' if self._queue_paused else '▶️ 运行中'}",
+        f"  发送状态：{'⏸️ 已暂停（积压暂不发出，/mf queue resume 恢复）' if self._queue_paused else '▶️ 正常发送'}",
         f"  默认间隔：{'⏳' + str(default_qi) + 's' if default_qi > 0 else '关闭'}",
         f"  队列总上限：{'无限制' if max_size <= 0 else str(max_size) + ' 条'}",
         f"  媒体本地化：{self._queue_localize_label()}",

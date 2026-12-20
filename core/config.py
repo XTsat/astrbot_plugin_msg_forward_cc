@@ -649,10 +649,10 @@ def _digest_summary_mode(self) -> str:
 def _digest_summary_mode_label(self) -> str:
     """汇总提示位置的中文展示（/mf digest status 用）。"""
     return {
-        "inside": "放进聊天记录内部（不额外发消息）",
+        "inside": "放进聊天记录内部",
         "separate": "单独发一条消息",
         "off": "不显示",
-    }.get(self._digest_summary_mode(), "放进聊天记录内部（不额外发消息）")
+    }.get(self._digest_summary_mode(), "放进聊天记录内部")
 
 
 def _digest_header_template(self) -> str:

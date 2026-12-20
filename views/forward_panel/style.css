@@ -466,12 +466,47 @@ body.is-resizing-page {
   background: var(--bad-soft);
 }
 
-/* 概览统计 / 队列与汇总概览 */
-.stats,
-.cards {
+/* 概览统计（固定 5 张，grid 的 auto-fit 会摊满一行） */
+.stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
   gap: var(--sp-3);
+}
+
+/* 队列 / 汇总概览：卡片数不固定，由 JS 算好列数写进 --cards-cols，
+ * 让两排的卡片数量均衡（队列页 10 张 → 5 + 5，汇总页 6 张 → 6） */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(var(--cards-cols, 5), minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--sp-3);
+}
+
+/* 卡片内部统一成「标签 + 一行控件」：标签行高、控件高度都一样，两排卡片才齐平 */
+.cards > .stat {
+  gap: var(--sp-2);
+}
+
+.cards > .stat .stat-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+.cards .stat-value {
+  min-height: 22px;
+  display: flex;
+  align-items: center;
+}
+
+.cards .stat-switch {
+  min-height: 22px;
+}
+
+/* 点开编辑时输入框别把卡片撑高一截 */
+.cards .stat-input {
+  min-height: 22px;
 }
 
 .stat {
@@ -533,6 +568,152 @@ body.is-resizing-page {
   color: var(--muted);
   font-size: var(--fs-xs);
   overflow-wrap: anywhere;
+}
+
+/* 可编辑的配置卡：队列 / 汇总页顶部，控件直接嵌在卡片里 */
+.stat-clickable {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.12s ease;
+}
+
+.stat-clickable:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+
+.stat-clickable:active {
+  transform: translateY(1px);
+}
+
+.stat-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.stat-editable {
+  gap: var(--sp-2);
+}
+
+.stat-editable .stat-label {
+  overflow: visible;
+  white-space: normal;
+  line-height: 1.4;
+}
+
+.stat-editable-value {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.stat-editable-value:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+
+.stat-editable-value:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.stat-editable-value .stat-value {
+  line-height: 1.35;
+}
+
+/* 点开才出现的输入控件：平时只显示当前值 */
+.stat-editable-value .stat-input {
+  display: none;
+}
+
+.stat-editable-value.is-editing .stat-value {
+  display: none;
+}
+
+.stat-editable-value.is-editing .stat-input {
+  display: block;
+}
+
+.stat-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r);
+  font-size: var(--fs-sm);
+  background: var(--panel);
+}
+
+.stat-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* 开关：一条胶囊轨道 + 滑块 */
+.stat-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: 32px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.stat-switch input[type="checkbox"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stat-switch-track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: background 0.15s ease;
+}
+
+.stat-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 1px 3px var(--shadow);
+  transition: transform 0.15s ease;
+}
+
+.stat-switch input:checked + .stat-switch-track {
+  background: var(--ok);
+}
+
+.stat-switch input:checked + .stat-switch-track::after {
+  transform: translateX(18px);
+}
+
+.stat-switch input:focus-visible + .stat-switch-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.stat-switch-text {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.stat-editable.ok .stat-switch-text {
+  color: var(--ok);
+}
+
+.stat-editable.warn .stat-switch-text {
+  color: var(--warn);
 }
 
 /* 分区 / 工具栏 / 标签组 */
@@ -2214,7 +2395,10 @@ body[data-panel-mode="simple"] .advanced-only {
     min-height: calc(100vh - 100px);
   }
 
-  .stats,
+  .stats {
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  }
+
   .cards {
     grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   }

@@ -212,7 +212,7 @@ _GLOBAL_SETTINGS_FIELDS: list[dict] = [
     {"key": "digest_summary_mode", "group": "定时汇总", "type": "select",
      "label": "汇总提示怎么显示", "default": "inside",
      "options": ["inside", "separate", "off"],
-     "labels": ["放进聊天记录内部（不额外发消息）", "单独发一条消息", "不显示"],
+     "labels": ["放进聊天记录内部", "单独发一条消息", "不显示"],
      "hint": "「📦 定时汇总 · …」这行提示放在哪。"},
     {"key": "digest_preserve_forward", "group": "定时汇总", "type": "bool",
      "label": "汇总时保留原有聊天记录（全局默认）", "default": False,
@@ -277,6 +277,39 @@ def _setting_field_value(self, field: dict):
     return "" if value is None else str(value)
 
 
+def _settings_field_meta(self, field: dict) -> dict:
+    """单个全局设置项的展示元数据（标签 / 提示 / 范围 / 选项 + 当前值）。
+
+    全局设置页与队列 / 汇总页共用这一份，避免两处各写一套标签与取值范围。"""
+    meta = {
+        "key": field["key"],
+        "type": field["type"],
+        "label": field["label"],
+        "hint": field.get("hint", ""),
+        "wide": bool(field.get("wide")),
+        "value": _setting_field_value(self, field),
+    }
+    if field["type"] == "int":
+        meta["min"] = int(field.get("min", 0))
+        meta["max"] = int(field.get("max", 1000000))
+    if field["type"] == "select":
+        meta["options"] = list(field.get("options") or [])
+        meta["labels"] = list(field.get("labels") or field.get("options") or [])
+    return meta
+
+
+def _settings_group_fields(self, title: str) -> list[dict]:
+    """某一类全局设置的字段元数据。
+
+    队列页与汇总页拿它把「只显示当前值」的卡片换成可直接修改的控件，
+    改动仍走 settings_update 白名单，与全局设置页完全同一条路径。"""
+    return [
+        _settings_field_meta(self, field)
+        for field in _GLOBAL_SETTINGS_FIELDS
+        if field["group"] == title
+    ]
+
+
 def _global_settings_payload(self) -> dict:
     """全局设置页的结构与当前值。"""
     groups: list[dict] = []
@@ -288,21 +321,7 @@ def _global_settings_payload(self) -> dict:
             group = {"title": title, "fields": []}
             by_title[title] = group
             groups.append(group)
-        meta = {
-            "key": field["key"],
-            "type": field["type"],
-            "label": field["label"],
-            "hint": field.get("hint", ""),
-            "wide": bool(field.get("wide")),
-            "value": _setting_field_value(self, field),
-        }
-        if field["type"] == "int":
-            meta["min"] = int(field.get("min", 0))
-            meta["max"] = int(field.get("max", 1000000))
-        if field["type"] == "select":
-            meta["options"] = list(field.get("options") or [])
-            meta["labels"] = list(field.get("labels") or field.get("options") or [])
-        group["fields"].append(meta)
+        group["fields"].append(_settings_field_meta(self, field))
     return {
         "groups": groups,
         "content_types": [{"key": key, "label": label} for key, label in CONTENT_TYPES.items()],
@@ -485,6 +504,8 @@ def _queue_state(self) -> dict:
         "batch_label": self._queue_batch_label(),
         "pending": self._queue_total_size(),
         "entries": _queue_entries(self),
+        # 队列页顶部直接把全局队列配置渲染成可编辑控件
+        "settings": _settings_group_fields(self, "发送队列"),
     }
 
 
@@ -537,6 +558,8 @@ def _digest_state(self) -> dict:
         "summary_label": self._digest_summary_mode_label(),
         "pending": _digest_total_count(self),
         "pools": _digest_pool_rows(self),
+        # 汇总页顶部直接把全局汇总配置渲染成可编辑控件
+        "settings": _settings_group_fields(self, "定时汇总"),
     }
 
 

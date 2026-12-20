@@ -160,14 +160,11 @@ const els = {
   ruleRemark: document.getElementById("rule-remark"),
   ruleHideHeader: document.getElementById("rule-hide-header"),
   queueStatus: document.getElementById("queue-status"),
-  btnQueueToggle: document.getElementById("btn-queue-toggle"),
-  btnQueuePause: document.getElementById("btn-queue-pause"),
   btnQueueFlush: document.getElementById("btn-queue-flush"),
   btnQueueClear: document.getElementById("btn-queue-clear"),
   queueEntries: document.getElementById("queue-entries"),
   queueEmpty: document.getElementById("queue-empty"),
   digestStatus: document.getElementById("digest-status"),
-  btnDigestToggle: document.getElementById("btn-digest-toggle"),
   btnDigestFlush: document.getElementById("btn-digest-flush"),
   btnDigestClear: document.getElementById("btn-digest-clear"),
   digestPools: document.getElementById("digest-pools"),
@@ -305,16 +302,6 @@ function formatCountdown(dueAt) {
   if (wait <= 0) return "即将发送";
   if (wait < 60) return `${Math.ceil(wait)} 秒后`;
   return `${Math.ceil(wait / 60)} 分钟后`;
-}
-
-function formatSeconds(seconds) {
-  const value = Number(seconds) || 0;
-  return value > 0 ? `${value}s` : "关闭";
-}
-
-function formatMinutes(minutes) {
-  const value = Number(minutes) || 0;
-  return value > 0 ? `${value} 分钟` : "关闭";
 }
 
 function badge(text, cls) {
@@ -508,17 +495,256 @@ function stopPolling() {
 
 function statCard(card) {
   const sub = card.sub ? `<div class="stat-sub">${escapeHtml(card.sub)}</div>` : "";
+  const clickable = Boolean(card.action);
+  const attrs = clickable
+    ? ` data-stat-action="${escapeHtml(card.action)}"${card.actionArg ? ` data-stat-arg="${escapeHtml(card.actionArg)}"` : ""}`
+      + `${card.actionFilter ? ` data-stat-filter="${escapeHtml(card.actionFilter)}"` : ""}`
+      + ` role="button" tabindex="0" title="${escapeHtml(card.actionHint || "点击操作")}"`
+    : "";
+  const cls = `stat ${card.tone || ""}${clickable ? " stat-clickable" : ""}`;
   return `
-    <div class="stat ${card.tone || ""}">
+    <div class="${cls}"${attrs}>
       <div class="stat-label">${escapeHtml(card.label)}</div>
       <div class="stat-value">${escapeHtml(card.value)}</div>
       ${sub}
     </div>`;
 }
 
+/* ---- 可直接改的配置卡（队列 / 汇总页共用） ---- */
+
+function inlineSettingControl(field) {
+  // 复用全局设置页的控件形态，但带独立的 data-inline-key，避免与设置页串值
+  const key = escapeHtml(field.key);
+  if (field.type === "bool") {
+    return `<label class="stat-switch">
+        <input type="checkbox" data-inline-key="${key}"${field.value ? " checked" : ""} />
+        <span class="stat-switch-track" aria-hidden="true"></span>
+        <span class="stat-switch-text">${field.value ? "已启用" : "已停用"}</span>
+      </label>`;
+  }
+  if (field.type === "int") {
+    return `<input class="input stat-input" type="number" data-inline-key="${key}"
+        min="${Number(field.min ?? 0)}" max="${Number(field.max ?? 1000000)}" step="1"
+        value="${escapeHtml(String(field.value ?? 0))}" />`;
+  }
+  if (field.type === "select") {
+    const options = (field.options || []).map((option, index) => {
+      const text = (field.labels || [])[index] || option;
+      const selected = String(field.value ?? "") === String(option) ? " selected" : "";
+      return `<option value="${escapeHtml(option)}"${selected}>${escapeHtml(text)}</option>`;
+    }).join("");
+    return `<select class="select stat-input" data-inline-key="${key}">${options}</select>`;
+  }
+  return `<input class="input stat-input" type="text" data-inline-key="${key}"
+      value="${escapeHtml(String(field.value ?? ""))}" />`;
+}
+
+function inlineSettingDisplay(field) {
+  if (field.type === "select") {
+    const index = (field.options || []).indexOf(String(field.value ?? ""));
+    return (field.labels || [])[index] || String(field.value ?? "—");
+  }
+  return String(field.value ?? "");
+}
+
+function inlineSettingCard(field) {
+  const tone = field.type === "bool" ? (field.value ? "ok" : "warn") : "";
+  const title = field.hint
+    ? `<div class="stat-label" title="${escapeHtml(field.hint)}">${escapeHtml(field.label)}</div>`
+    : `<div class="stat-label">${escapeHtml(field.label)}</div>`;
+  if (field.type === "bool") {
+    return `
+      <div class="stat stat-editable ${tone}" data-inline-field="${escapeHtml(field.key)}">
+        ${title}
+        ${inlineSettingControl(field)}
+      </div>`;
+  }
+  // 数字 / 下拉 / 文本：平时只显示当前值，点一下才展开输入框
+  return `
+    <div class="stat stat-editable stat-editable-value" data-inline-field="${escapeHtml(field.key)}"
+        data-inline-edit="1" data-inline-orig="${escapeHtml(String(field.value ?? ""))}"
+        role="button" tabindex="0" title="${escapeHtml(field.hint || "点击修改")}">
+      ${title}
+      <div class="stat-value" data-inline-display>${escapeHtml(inlineSettingDisplay(field))}</div>
+      ${inlineSettingControl(field)}
+    </div>`;
+}
+
+function inlineSettingsHtml(fields, fallbackCards) {
+  const list = Array.isArray(fields) ? fields : [];
+  if (list.length === 0) return fallbackCards.map(statCard).join("");
+  // 同类控件排在一起：开关 → 下拉 → 数字 → 文本，同类型内保持设置页的原顺序。
+  // 两个开关卡挨着，不会再被一张写满文本的卡片隔开。
+  const weight = { bool: 0, select: 1, int: 2, text: 3 };
+  const ordered = list
+    .map((field, index) => ({ field, index }))
+    .sort((a, b) => {
+      const wa = weight[a.field.type];
+      const wb = weight[b.field.type];
+      const diff = (wa === undefined ? 9 : wa) - (wb === undefined ? 9 : wb);
+      return diff !== 0 ? diff : a.index - b.index;
+    })
+    .map((item) => item.field);
+  return ordered.map(inlineSettingCard).join("");
+}
+
+function applyCardsColumns(container) {
+  // 卡片数不固定（队列页 8 张配置 + 2 张状态 = 10 张），按数量算列数让两排均衡：
+  // 6 张以内排一行，更多就平分两排（10 张 → 5 + 5），避免一行挤 8 张、另一行只剩 2 张
+  if (!container) return;
+  const count = container.children.length;
+  if (count === 0) return;
+  const cols = count <= 6 ? count : Math.ceil(count / 2);
+  container.style.setProperty("--cards-cols", String(cols));
+}
+
+function collectInlineValues(root, fields) {
+  const values = {};
+  if (!root) return values;
+  for (const field of fields || []) {
+    const el = root.querySelector(`[data-inline-key="${field.key}"]`);
+    if (!el) continue;
+    if (field.type === "bool") values[field.key] = Boolean(el.checked);
+    else if (field.type === "int") {
+      const n = Number(el.value);
+      values[field.key] = Number.isFinite(n) ? Math.floor(n) : 0;
+    } else values[field.key] = el.value;
+  }
+  return values;
+}
+
+function bindInlineSettings(root, getFields) {
+  // 平时只显示值；点一下卡片才展开控件。开关与下拉选完立刻保存，
+  // 数字与文本框失焦 / 回车保存，Esc 取消
+  if (!root) return;
+  const cardOf = (event) => (event.target.closest ? event.target.closest("[data-inline-edit]") : null);
+  const enterEdit = (card) => {
+    if (!card || card.classList.contains("is-editing")) return;
+    card.classList.add("is-editing");
+    const control = card.querySelector("[data-inline-key]");
+    if (control && card.dataset.inlineOrig !== undefined) control.value = card.dataset.inlineOrig;
+    if (control && typeof control.focus === "function") {
+      control.focus();
+      if (typeof control.select === "function") control.select();
+    }
+  };
+  const leaveEdit = (card) => {
+    if (!card) return;
+    card.classList.remove("is-editing");
+    const control = card.querySelector("[data-inline-key]");
+    // 丢弃未保存的输入，回到卡面显示的原值
+    if (control && card.dataset.inlineOrig !== undefined) control.value = card.dataset.inlineOrig;
+  };
+  const commit = async () => {
+    if (root.dataset.inlineCommitting === "1") return;
+    const fields = getFields() || [];
+    const values = collectInlineValues(root, fields);
+    if (Object.keys(values).length === 0) return;
+    root.dataset.inlineCommitting = "1";
+    try {
+      const result = await apiPost("panel/action", { action: "settings_update", values });
+      toast((result && result.message) || "已保存");
+      await refreshAll();
+    } catch (error) {
+      toast(`保存失败：${errorMessage(error)}`, true);
+      await refreshAll();
+    } finally {
+      delete root.dataset.inlineCommitting;
+    }
+  };
+  root.addEventListener("click", (event) => {
+    const card = cardOf(event);
+    if (!card || card.classList.contains("is-editing")) return;
+    enterEdit(card);
+  });
+  root.addEventListener("keydown", (event) => {
+    const card = cardOf(event);
+    const el = event.target.closest ? event.target.closest("[data-inline-key]") : null;
+    if (event.key === "Escape") {
+      if (!card) return;
+      event.preventDefault();
+      leaveEdit(card);
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      // 卡片获得焦点时回车 / 空格展开编辑框
+      if (card && !card.classList.contains("is-editing") && !el) {
+        event.preventDefault();
+        enterEdit(card);
+        return;
+      }
+      if (el && el.tagName === "INPUT") {
+        event.preventDefault();
+        commit();
+      }
+    }
+  });
+  root.addEventListener("change", (event) => {
+    const el = event.target.closest ? event.target.closest("[data-inline-key]") : null;
+    if (!el) return;
+    const type = el.type === "checkbox" || el.tagName === "SELECT" ? "immediate" : "deferred";
+    if (type === "immediate") {
+      commit();
+      const card = cardOf(event);
+      if (card) card.classList.remove("is-editing");
+    }
+  });
+  root.addEventListener("focusout", (event) => {
+    const el = event.target.closest ? event.target.closest("[data-inline-key]") : null;
+    if (!el || el.type === "checkbox" || el.tagName === "SELECT") return;
+    const card = cardOf(event);
+    if (!card) return;
+    card.classList.remove("is-editing");
+    if (card.dataset.inlineOrig !== undefined && el.value === card.dataset.inlineOrig) return;
+    commit();
+  });
+}
+
 function setCount(element, value) {
   if (!element) return;
   element.textContent = value > 0 ? String(value) : "";
+}
+
+function applyRecordFilter(status) {
+  // 与「转发记录」页的筛选 chip 保持一致：概览卡点进去就是筛选后的列表
+  state.recordStatus = status;
+  if (els.recordFilters) {
+    for (const chip of els.recordFilters.querySelectorAll(".chip[data-status]")) {
+      chip.classList.toggle("on", chip.dataset.status === status);
+    }
+  }
+}
+
+function handleStatAction(card) {
+  if (!card) return;
+  const action = card.dataset.statAction;
+  if (action === "tab") {
+    const target = card.dataset.statArg || "graph";
+    const filter = card.dataset.statFilter || "";
+    if (filter) applyRecordFilter(filter);
+    switchTab(target);
+    if (filter) loadRecords();
+    return;
+  }
+  if (action === "queue-pause") {
+    const paused = Boolean(state.queue && state.queue.paused);
+    performAction(paused ? "queue_resume" : "queue_pause");
+  }
+}
+
+function bindStatCards(root) {
+  // 卡片点击 / 回车即执行动作：概览卡跳转到对应标签页，队列 / 汇总页的状态卡直接操作
+  const target = root || els.stats;
+  if (!target) return;
+  const pick = (event) => (event.target.closest ? event.target.closest(".stat-clickable") : null);
+  target.addEventListener("click", (event) => handleStatAction(pick(event)));
+  target.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const card = pick(event);
+    if (!card) return;
+    event.preventDefault();
+    handleStatAction(card);
+  });
 }
 
 function renderStats() {
@@ -531,27 +757,44 @@ function renderStats() {
     {
       label: "转发规则",
       value: `${stats.rules_enabled}/${stats.rules_total}`,
+      action: "tab",
+      actionArg: "graph",
+      actionHint: "打开节点图管理规则",
       tone: "info",
     },
     {
       label: "发送队列积压",
       value: String(stats.queue_pending ?? 0),
       sub: stats.queue_paused ? "已暂停" : "",
+      action: "tab",
+      actionArg: "queue",
+      actionHint: "打开发送队列",
       tone: stats.queue_paused ? "warn" : "",
     },
     {
       label: "定时汇总待发",
       value: String(stats.digest_pending ?? 0),
+      action: "tab",
+      actionArg: "digest",
+      actionHint: "打开定时汇总",
       tone: stats.digest_pending > 0 ? "info" : "",
     },
     {
       label: "累计已发送",
       value: String(stats.sent ?? 0),
+      action: "tab",
+      actionArg: "records",
+      actionHint: "在转发记录里筛选已发送",
+      actionFilter: "sent",
       tone: "ok",
     },
     {
       label: "累计失败",
       value: String(stats.failed ?? 0),
+      action: "tab",
+      actionArg: "records",
+      actionHint: "在转发记录里筛选失败",
+      actionFilter: "failed",
       tone: stats.failed > 0 ? "bad" : "",
     },
   ];
@@ -1036,47 +1279,24 @@ function queueItemRow(entry) {
 function renderQueue() {
   const queue = state.queue;
   if (!queue) return;
-  const cards = [
+  // 全局队列配置直接渲染成可改控件；运行状态（是否在发 / 积压）仍用只读卡片
+  const statusCards = [
     {
-      label: "队列总开关",
-      value: queue.enabled ? "已启用" : "已停用",
-      tone: queue.enabled ? "ok" : "warn",
-    },
-    {
-      label: "消费状态",
-      value: queue.paused ? "已暂停" : "运行中",
+      label: "发送状态",
+      value: queue.paused ? "已暂停" : "正常发送",
+      action: "queue-pause",
+      actionHint: queue.paused ? "点击恢复队列发送" : "点击暂停队列发送",
       tone: queue.paused ? "warn" : "ok",
-    },
-    { label: "默认间隔", value: formatSeconds(queue.default_interval), sub: "规则未设置时继承" },
-    {
-      label: "队列总上限",
-      value: queue.max_size > 0 ? `${queue.max_size} 条` : "无限制",
-      sub: "全部规则合计",
     },
     {
       label: "当前积压",
       value: `${queue.pending} 条`,
-      sub: `媒体缓存保留 ${queue.retention_hours} 小时`,
       tone: queue.pending > 0 ? "warn" : "",
     },
-    {
-      label: "媒体本地化",
-      value: { auto: "自动", always: "全部本地化", off: "不本地化" }[queue.localize_mode] || "—",
-    },
-    {
-      label: "发送节奏",
-      value: { finish: "发完再等间隔", start: "开始发送算间隔", per_message: "空闲直发 / 累加等" }[queue.pacing_mode] || "—",
-    },
-    {
-      label: "多目标同批",
-      value: queue.batch_targets ? "开" : "关",
-      tone: queue.batch_targets ? "ok" : "warn",
-    },
   ];
-  els.queueStatus.innerHTML = cards.map(statCard).join("");
-  els.btnQueueToggle.textContent = queue.enabled ? "停用队列" : "启用队列";
-  els.btnQueuePause.textContent = queue.paused ? "恢复队列" : "暂停队列";
-  els.btnQueuePause.disabled = !queue.enabled && queue.pending === 0 && !queue.paused;
+  els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [])
+    + statusCards.map(statCard).join("");
+  applyCardsColumns(els.queueStatus);
   els.btnQueueFlush.disabled = queue.pending === 0;
   els.btnQueueClear.disabled = queue.pending === 0;
 
@@ -1130,27 +1350,17 @@ function poolItemRow(pool, item) {
 function renderDigest() {
   const digest = state.digest;
   if (!digest) return;
-  const cards = [
-    {
-      label: "汇总总开关",
-      value: digest.enabled ? "已启用" : "已停用",
-      tone: digest.enabled ? "ok" : "warn",
-    },
-    { label: "默认周期", value: formatMinutes(digest.default_minutes), sub: "规则未设置时继承" },
-    { label: "合并门槛", value: `${digest.min_count} 条`, sub: "不足也照常合并" },
-    {
-      label: "汇总提示",
-      value: digest.summary_label || digest.summary_mode || "—",
-    },
+  // 全局汇总配置直接渲染成可改控件；待发情况仍用只读卡片
+  const statusCards = [
     {
       label: "待发消息",
       value: `${digest.pending} 条`,
-      sub: `${(digest.pools || []).length} 个汇总池`,
       tone: digest.pending > 0 ? "warn" : "",
     },
   ];
-  els.digestStatus.innerHTML = cards.map(statCard).join("");
-  els.btnDigestToggle.textContent = digest.enabled ? "停用汇总" : "启用汇总";
+  els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [])
+    + statusCards.map(statCard).join("");
+  applyCardsColumns(els.digestStatus);
   els.btnDigestFlush.disabled = digest.pending === 0;
   els.btnDigestClear.disabled = digest.pending === 0;
 
@@ -2483,6 +2693,7 @@ function bindEvents() {
     const button = event.target.closest("button[data-tab]");
     if (button) switchTab(button.dataset.tab);
   });
+  bindStatCards();
 
   els.panelModeSwitch.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-mode]");
@@ -2627,6 +2838,10 @@ function bindEvents() {
   });
 
   els.queueEntries.addEventListener("click", handleQueueClick);
+  bindInlineSettings(els.queueStatus, () => state.queue && state.queue.settings);
+  bindInlineSettings(els.digestStatus, () => state.digest && state.digest.settings);
+  bindStatCards(els.queueStatus);
+  bindStatCards(els.digestStatus);
 
   els.graphNodes.addEventListener("pointerdown", (event) => {
     const node = event.target.closest ? event.target.closest(".gnode") : null;
@@ -2949,13 +3164,6 @@ function bindEvents() {
     onCancel: renderDigest,
   });
 
-  els.btnQueueToggle.addEventListener("click", () => {
-    performAction("queue_toggle", { enabled: !(state.queue && state.queue.enabled) });
-  });
-  els.btnQueuePause.addEventListener("click", () => {
-    const paused = Boolean(state.queue && state.queue.paused);
-    performAction(paused ? "queue_resume" : "queue_pause");
-  });
   els.btnQueueFlush.addEventListener("click", async () => {
     const pending = state.queue ? state.queue.pending : 0;
     const ok = await confirmAction(
@@ -2977,9 +3185,6 @@ function bindEvents() {
     await performAction("queue_clear");
   });
 
-  els.btnDigestToggle.addEventListener("click", () => {
-    performAction("digest_toggle", { enabled: !(state.digest && state.digest.enabled) });
-  });
   els.btnDigestFlush.addEventListener("click", async () => {
     const pending = state.digest ? state.digest.pending : 0;
     const ok = await confirmAction(
