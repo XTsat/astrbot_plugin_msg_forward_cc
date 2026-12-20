@@ -26,9 +26,10 @@
 
 ## 按需检查（只在改动涉及该区域时）
 
-- [ ] 改了 `views/` → 通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底报错、未用 `localStorage`/`target="_blank"`、上传限了大小、显示名已钉住（metadata `views.title` 或 i18n，别回落成目录名）（细则见 [`views.md`](views.md)）
+- [ ] 改了 `views/` → 通信只走 bridge、脚本外部 `type="module"`、bridge 有兜底报错、未用 `localStorage`/`target="_blank"`、上传限了大小、显示名已钉住（metadata `views.title` 或 i18n，别回落成目录名）且 `title` 是插件名或短变体、不是描述句（细则见 [`views.md`](views.md) 与 [`views-style.md`](views-style.md)）
 - [ ] 改了生图 / 图片渲染 → 中文字体随插件带（不假定系统有），缺字体时图仍能出、日志能定位；字体许可证与来源已随包并写进 README（细则见 [`code.md`](code.md) 的「生图与中文字体」）
 - [ ] 改了 `metadata.yaml` → `category` 是推荐分类 ID、`tags` 全量且一标签一概念、`repo` 合规；用了新版能力已写 `astrbot_version` 下限；README 头部只列重点（细则见 [`metadata.md`](metadata.md)）
+- [ ] 跨插件调用 / 声明插件依赖 → 只走 4.30.4+ 服务接口（没 import 对方插件目录；契约类与方法有 docstring、数据可序列化；`provide()` / `attach()` 只在 `initialize()` 内）；必须依赖的提供方已写进 `dependencies`、可降级的按 `ServiceUnavailableError` / `probe()` 回落；`astrbot_version` 下限已写 `>=4.30.4`（细则见 [`plugin-services.md`](plugin-services.md)）
 - [ ] 发版 → 只改 `metadata.yaml` 的 `version`（与 CHANGELOG 版本段、tag 一致），并同步 `@register`、README 徽章、i18n
 - [ ] 新建项目 → 未自行创建 `LICENSE`、README 无许可证章节
 - [ ] 改了 README → 头部首行 `<img src="logo.png" alt="插件名" width="160" />`（中英两版都有、`alt` 已填）；配置 > 4 项时按类别分组、单类 ≥ 4 项折叠；未写分步安装

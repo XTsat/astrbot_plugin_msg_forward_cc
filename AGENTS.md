@@ -3,8 +3,8 @@
 > 本文件是任何 AI 编码代理（agent）进入本项目时的**必读入口**：身份、必须遵守的硬规则、细则索引。规范正文按主题外置在 `agent-docs/`，**动手前按索引读对应页**（不在自动注入范围内，`read` 打开）。
 > 适用项目：`astrbot_plugin_msg_forward_cc`（AstrBot 跨平台消息转发插件，Python 分层多文件）。
 >
-> **模板版本**：v0.4.7（2026-12-14） —— 本行标记本文件对应的 `astrbot-plugin` 模板版本。回填项目内容时**不要改动本行**；只有从上游合并到新版本时才把它更新为合并到的版本。
-> **来源**：本文件是 [agent-templates](https://github.com/XTsat/agent-templates) 的 `templates/astrbot-plugin/AGENTS.md` 副本（派生自 v0.4.7），并按本项目实际情况回填；最新版见该仓库 `main` 分支。
+> **模板版本**：v0.4.12（2026-12-20） —— 本行标记本文件对应的 `astrbot-plugin` 模板版本。回填项目内容时**不要改动本行**；只有从上游合并到新版本时才把它更新为合并到的版本。
+> **来源**：本文件是 [agent-templates](https://github.com/XTsat/agent-templates) 的 `templates/astrbot-plugin/AGENTS.md` 副本（派生自 v0.4.12），并按本项目实际情况回填；最新版见该仓库 `main` 分支。
 > 用户说「更新 AGENTS」时：拉取来源模板最新版 → 跑上游 `tools/sync-check.sh <本项目路径>` 拿缺失清单（版本号一致 ≠ 正文齐全，核对同目录 `check-anchors.txt`）→ 与本地逐节比对（**含 `agent-docs/` 各细则页**）→ 合并（保留本项目已回填的插件名、命令前缀、目录结构与项目特有约定）→ 展示 diff 与改动清单，等用户确认后落盘，并把头部「模板版本」改为合并到的版本。**`agent-docs/` 必须整个带走**——缺页 = 那一类规则静默失效。**禁止整文件覆盖**。
 > **版本自检（工作时顺手做，别打扰）**：本会话**首次要写文件或准备提交前**做一次（每会话最多一次）——取上游 `https://raw.githubusercontent.com/XTsat/agent-templates/main/templates/astrbot-plugin/AGENTS.md` 头部的「模板版本」行（有 `web_fetch` 用 `web_fetch`，否则 `curl -fsSL --max-time 8 <URL>`），与本文件同格式行比较（忽略括号日期）。**只要上游版本比本文件新（major/minor/patch 任一更高）**，就在本轮回复末尾加一句提醒（`astrbot-plugin 模板 vX.Y.Z → 上游 vA.B.C，说「更新 AGENTS」可合并`）；已最新、或取不到（离线/无网/404）一律静默跳过，**不得因此中断任务，也不得自动改文件或提交**。
 
@@ -35,10 +35,11 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requir
 - **日志唯一来源** `from astrbot.api import logger`：禁止 `import logging` / `logging.getLogger(...)`（含「SDK 缺失时退回标准库」这类降级分支），禁止 `loguru` 等第三方日志库；日志必须带 `[astrbot_plugin_msg_forward_cc]` 前缀。**存量代码同样受检**：不因「历史遗留 / fork 带进来的旧写法」豁免，跑 `tools/sync-check.sh <项目路径>` 的「代码」栏，`❗日志存量` 即不合格。
 - **类型**：函数签名全量注解；禁止 `Any`；禁止 `# type: ignore`。
 - **并发**：禁止阻塞事件循环；渲染/计算重活走 `asyncio.to_thread` 或子进程。
-- **视图**：页面对后端只走 bridge，禁止裸 `fetch` / `new EventSource`（沙箱 iframe 里必然 401）；本项目视图在 `views/forward_panel/`，细则见 [`agent-docs/views.md`](agent-docs/views.md)。
+- **视图**：页面对后端只走 bridge，禁止裸 `fetch` / `new EventSource`（沙箱 iframe 里必然 401）；切 tab 不得因滚动条出现 / 消失而横向跳动——所有 tab 共用一个滚动容器并写 `scrollbar-gutter: stable`；视图本身不放状态徽章——徽章只标外部服务的连接 / 同步状态。本项目视图在 `views/forward_panel/`，细则见 [`agent-docs/views.md`](agent-docs/views.md) 与 [`agent-docs/views-style.md`](agent-docs/views-style.md)。
 - **错误**：外部 IO 必须 try/except 并记录日志；禁止静默吞异常、禁止空 `except: pass`。
 - **生图自带中文字体**：插件自己画图时**不得假定系统里有中文字体**（精简镜像常缺，缺了 Pillow 会把汉字画成方块且不报错）；字体文件随插件放（如 `assets/fonts/`）并按绝对路径加载，加载失败记日志并回落。选哪款字体是**推荐、不强制**：体积敏感时优先精简子集字体（[TTF-Min](https://github.com/XTsat/TTF-Min)），已有可用字体不必换。
 - **模型调用**：取 Provider 走「异步优先、同步回退」；`text_chat` 失败（超时 / 取不到模型 / 不支持图像）**禁止静默当作成功或放行**，必须显式报错或按配置降级；独立问答要隔离会话（`contexts=[]`）。细则见 [`agent-docs/llm.md`](agent-docs/llm.md)。
+- **插件间调用**：跨插件只走 AstrBot 4.30.4+ 的服务接口（`@service_contract` / `ctx.service.provide` / `require` / `attach`），**禁止 import 其他插件目录**；用了就在 `astrbot_version` 写下限 `>=4.30.4`。细则见 [`agent-docs/plugin-services.md`](agent-docs/plugin-services.md)。
 - **分层落点**：新增常量放 `domain/constants.py`，纯工具放 `utils/`，业务逻辑放 `core/`；`main.py` 只留指令方法与事件监听，其余方法一行委托（细则见 [`agent-docs/structure.md`](agent-docs/structure.md)）。
 
 命名、类型细节、注释、错误处理与降级、并发写法、回复消息、权限、指令注册示例、配置读取模式：见 [`agent-docs/code.md`](agent-docs/code.md)（含「本项目补充规范」）；PR 描述另见 [`agent-docs/notes.md`](agent-docs/notes.md)。
@@ -53,7 +54,8 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requir
 - **`hint` 只写用户必须知道的事**：填这一项前非知道不可的就写全（占位符表、格式示例、取值后果都在这里，别让人去翻 README），不是非知道不可的原理、依据、变更历史一概删掉——长度跟着必要性走，不以字数论。
 - 让用户选模型用 `_special: "select_provider"`，**留空 = 当前会话的对话模型**；解析见 [`agent-docs/llm.md`](agent-docs/llm.md)。
 - 依赖新版才有的字段或能力（如 `views` 的 ChatUI target）时，必须在 `metadata.yaml` 的 `astrbot_version` 写下限——旧版对未知字段**静默忽略**，填了不生效且不报错。
-- **页面显示名**：独立插件页的侧边栏 / 悬停卡片 / 详情页标题只认 `metadata.yaml` 的 `views[].title`，**不声明就回落成页面目录名**；目录名不像给人看的名词时声明一条最小 `views`（`name` 必须等于目录名）。`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默回落、页面与功能照常，属纯显示降级，不必因此抬高 `astrbot_version`。细则见 [`agent-docs/metadata.md`](agent-docs/metadata.md)。本项目已提供 `views/forward_panel/` 并在 `metadata.yaml` 声明 `views` 显示名「转发面板」；新增页面照此声明。
+- 依赖其他插件：在 `metadata.yaml` 的 `dependencies` 写小写 `author/name` 与带引号的 PEP 440 范围（4.30.4+）；必须依赖才写，可降级的走 `probe()` / `require(timeout=0)` 回落。细则见 [`agent-docs/plugin-services.md`](agent-docs/plugin-services.md)。
+- **页面显示名**：独立插件页的侧边栏 / 悬停卡片 / 详情页标题只认 `metadata.yaml` 的 `views[].title`，**不声明就回落成页面目录名**；目录名不像给人看的名词时声明一条最小 `views`（`name` 必须等于目录名）。`title` 写插件名或它的短变体（去英文副名、去修饰词、截短或换核心词），不写成描述句，页面里有什么写 `description`。`views` 自 AstrBot 4.30.0 起才被读取，更早版本静默回落、页面与功能照常，属纯显示降级，不必因此抬高 `astrbot_version`。细则见 [`agent-docs/metadata.md`](agent-docs/metadata.md)。本项目已提供 `views/forward_panel/` 并在 `metadata.yaml` 声明 `views` 显示名「转发面板」；新增页面照此声明。
 - **改分组 / 合并分组的硬约束**：AstrBot 在插件 `__init__` **之前**按 schema 裁剪配置，schema 里没声明的键会被丢弃并写回磁盘。改分组时必须先把旧键保留为 `invisible: true`（当前 `media` / `at` / `platform`、旧开关 `forward_native_relay` / `forward_card_auto_rebuild` / `forward_max_depth`、以及 `queue` 里平铺的 5 个 `digest_*` 即如此），启动时由 `_migrate_config_groups()` / `_migrate_forward_mode()` / `_migrate_forward_layers()` / `_migrate_digest_subgroup()` 搬到新位置；迁移判据是「旧值 ≠ 旧分组默认值 且 新分组仍是新分组默认值」。确认所有用户升级完毕后，才能在下个大版本删掉隐藏旧项。
 
 ## 6. 指令注册与命令清单
@@ -73,10 +75,12 @@ Python **3.12+**（AstrBot ≥ v4.14.7 的运行要求）。依赖只进 `requir
 | 写 / 改 `README.md`（写作视角、表头与四大板块、双语、本项目现状） | [`agent-docs/readme.md`](agent-docs/readme.md) |
 | 写 / 改 `metadata.yaml`（`category` 分类等） | [`agent-docs/metadata.md`](agent-docs/metadata.md) |
 | 写 / 改 `_conf_schema.json`（字段、分组折叠、本项目配置全表） | [`agent-docs/config.md`](agent-docs/config.md) |
-| 写 / 改 `views/`（bridge、沙箱、配色、i18n） | [`agent-docs/views.md`](agent-docs/views.md) |
+| 写 / 改 `views/`（目录、bridge、后端接口、沙箱） | [`agent-docs/views.md`](agent-docs/views.md) |
+| 视图样式与文案（布局、配色、徽章、滚动条、标题、i18n 文案） | [`agent-docs/views-style.md`](agent-docs/views-style.md) |
 | 写代码（命名、日志、并发、指令、配置读取）、生图与中文字体 | [`agent-docs/code.md`](agent-docs/code.md) |
 | 调用大模型 / Provider（取模型、text_chat、流式、多模态、失败语义） | [`agent-docs/llm.md`](agent-docs/llm.md) |
 | 让模型调用插件功能（`@filter.llm_tool`、工具描述、权限、命名冲突） | [`agent-docs/llm-tools.md`](agent-docs/llm-tools.md) |
+| 提供 / 调用插件间服务、声明插件依赖（AstrBot 4.30.4+） | [`agent-docs/plugin-services.md`](agent-docs/plugin-services.md) |
 | 定目录结构、分层、新文件放哪 | [`agent-docs/structure.md`](agent-docs/structure.md) |
 | 查模块级函数清单、核心数据流、已知设计细节 | [`agent-docs/architecture.md`](agent-docs/architecture.md) |
 | 查命令表、主转发逻辑、过滤与内容类型 | [`agent-docs/behavior.md`](agent-docs/behavior.md) |
