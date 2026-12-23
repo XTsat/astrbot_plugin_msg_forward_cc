@@ -1213,6 +1213,9 @@ function ruleTagList(rule) {
       tags.push(badge(`进池类型：${(rule.digest_content_types || []).join("/") || "无"}`));
     }
     if (rule.digest_preserve_forward) tags.push(badge("聊天记录单独发"));
+    if (rule.digest_unpooled_interval > 0 && !rule.digest_also_send) {
+      tags.push(badge(`未进池间隔 ${rule.digest_unpooled_interval}s`, "info"));
+    }
   }
   const senderMode = rule.sender_filter_mode || "inherit";
   const senderCount = (rule.sender_filter_list || []).length;
@@ -1864,8 +1867,17 @@ function setGraphEditMode(mode) {
   els.graphAlsoField.hidden = mode !== "digest";
   els.graphDigestPreserveField.hidden = mode !== "digest";
   els.graphDigestContentField.hidden = mode !== "digest";
-  els.graphDigestUnpooledField.hidden = mode !== "digest";
+  updateGraphDigestUnpooledVisibility();
   updateGraphCooldownHint();
+}
+
+function updateGraphDigestUnpooledVisibility() {
+  if (!els.graphDigestUnpooledField) return;
+  // 开了「汇总同时照常转发」时未进池内容仍走普通流程、不受这条间隔影响，填了也不生效
+  const also = Boolean(els.graphDigestAlso && els.graphDigestAlso.checked);
+  const hide = state.graphEditMode !== "digest" || also;
+  els.graphDigestUnpooledField.hidden = hide;
+  if (els.graphDigestUnpooled) els.graphDigestUnpooled.disabled = hide;
 }
 
 function updateGraphCooldownHint() {
@@ -3037,6 +3049,7 @@ function bindEvents() {
   });
   els.graphFilterMode.addEventListener("change", () => updateGraphInheritFields());
   els.graphSenderFilterMode.addEventListener("change", () => updateGraphInheritFields());
+  els.graphDigestAlso.addEventListener("change", () => updateGraphDigestUnpooledVisibility());
   els.graphDigestContentTypes.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip[data-dct]");
     if (!chip) return;

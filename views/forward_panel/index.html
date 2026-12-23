@@ -206,7 +206,7 @@
                       <span class="field-label">进汇总池的内容类型 <span class="hint">不选 = 所有转发内容都进池</span></span>
                       <div class="graph-ct-grid" id="graph-digest-content-types"></div>
                     </div>
-                    <label class="field" id="graph-digest-unpooled-field">
+                    <label class="field advanced-only" id="graph-digest-unpooled-field">
                       <span class="field-label">未进池内容的发送间隔（秒，0=不延迟）<span class="hint">「进汇总池的内容类型」没勾中的内容走普通流程时，按这个间隔逐条发出；与发送队列间隔分开</span></span>
                       <input class="input" id="graph-digest-unpooled" type="number" min="0" max="86400" step="1" />
                     </label>
