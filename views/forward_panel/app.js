@@ -2174,6 +2174,12 @@ function beginGraphDrag(event, node) {
       );
       if (ok) {
         await performAction("rule_set_source", { id: ruleId, sources: group.sources });
+        // 刷新后规则已换了来源：编辑面板里的来源文本框跟着重绘，否则接着点保存
+        // 会把改动前的旧来源原样提交回去（又把来源改回旧值）
+        if (state.graphSelected && state.graphSelected.type === "rule"
+          && state.graphSelected.id === ruleId) {
+          renderGraphEditor();
+        }
         return;
       }
       state.graphPositions[drag.positionKey] = { x: drag.originX, y: drag.originY };
