@@ -1704,7 +1704,9 @@ async def _api_media(self) -> object:
             found = _queue_find_item(self, uid)
             if found is not None:
                 item = found[3]
-                chain = item.get("sanitized_chain") or getattr(item.get("result"), "chain", None) or []
+                # 与 `_queue_entries` 生成列表时用的是同一条链（都优先 result.chain），
+                # 否则本地化失败把媒体换成占位文本时两边的媒体下标会对不上
+                chain = getattr(item.get("result"), "chain", None) or item.get("sanitized_chain") or []
                 media = _chain_media(chain)
                 if 0 <= index < len(media):
                     descriptor = media[index]
