@@ -385,8 +385,11 @@ def _rule_rows(self) -> list[dict]:
             continue
         allowed = _content_types_for(rule, config)
         queue_interval = self._queue_interval_for(rule)
-        digest_minutes = self._digest_interval_for(rule)
-        digest_daily = self._digest_daily_at_for(rule)
+        # 用规则自己配置的汇总周期 / 定点（不看总开关）：总开关关着时规则仍按普通
+        # 流程转发，但编辑面板要显示它配置的汇总模式，否则打开编辑保存一次就会把
+        # 周期 / 定点 / 同时照常转发等汇总设置清零
+        digest_minutes = self._digest_interval_configured(rule)
+        digest_daily = self._digest_daily_at_configured(rule)
         digest_active = digest_minutes > 0 or bool(digest_daily)
         digest_types = _digest_types_for(rule, allowed) if digest_active else set()
         rows.append({

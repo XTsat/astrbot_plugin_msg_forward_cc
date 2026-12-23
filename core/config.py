@@ -569,15 +569,12 @@ def _queue_batch_label(self) -> str:
     return "⛔ 关（每个目标各等一次间隔）"
 
 
-def _digest_interval_for(self, rule: dict) -> int:
-    """解析某条规则生效的定时汇总间隔（分钟），0 表示该规则不走定时汇总。
+def _digest_interval_configured(self, rule: dict) -> int:
+    """规则自己配置的定时汇总周期（分钟），不看总开关 digest_enabled。
 
-    规则未设置（键不存在）时继承全局 default_digest_interval_minutes；
-    显式设置为 0 时关闭本规则的定时汇总，语义与 queue_interval_seconds 一致。
-    全局总开关 digest_enabled 关闭时一律返回 0（规则退化为立即转发 / 普通队列）。
-    返回值夹在 [_DIGEST_MIN_MINUTES, _DIGEST_MAX_MINUTES] 之间，避免手填 1 亿分钟。"""
-    if not self._conf_bool("digest_enabled", True):
-        return 0
+    编辑器要拿它显示当前规则配置的模式与周期：总开关关闭时规则实际按普通流程走，
+    但配置本身还在，不能因为「现在不生效」就报成 0——前端会以为这条规则没开汇总，
+    保存时把周期 / 定点等配置一并清掉。"""
     val = rule.get("digest_interval_minutes")
     if val is None:
         val = self._conf_get("default_digest_interval_minutes", 0)
@@ -588,6 +585,18 @@ def _digest_interval_for(self, rule: dict) -> int:
     if minutes <= 0:
         return 0
     return max(min(minutes, _DIGEST_MAX_MINUTES), _DIGEST_MIN_MINUTES)
+
+
+def _digest_interval_for(self, rule: dict) -> int:
+    """解析某条规则生效的定时汇总间隔（分钟），0 表示该规则不走定时汇总。
+
+    规则未设置（键不存在）时继承全局 default_digest_interval_minutes；
+    显式设置为 0 时关闭本规则的定时汇总，语义与 queue_interval_seconds 一致。
+    全局总开关 digest_enabled 关闭时一律返回 0（规则退化为立即转发 / 普通队列）。
+    返回值夹在 [_DIGEST_MIN_MINUTES, _DIGEST_MAX_MINUTES] 之间，避免手填 1 亿分钟。"""
+    if not self._conf_bool("digest_enabled", True):
+        return 0
+    return self._digest_interval_configured(rule)
 
 
 def _normalize_daily_at(value) -> str:
@@ -607,6 +616,11 @@ def _normalize_daily_at(value) -> str:
     return f"{hour:02d}:{minute:02d}"
 
 
+def _digest_daily_at_configured(self, rule: dict) -> str:
+    """规则自己配置的每日定点时刻（HH:MM），不看总开关 digest_enabled。"""
+    return _normalize_daily_at(rule.get("digest_daily_at"))
+
+
 def _digest_daily_at_for(self, rule: dict) -> str:
     """解析某条规则生效的每日定点汇总时刻（HH:MM），空串表示不用每日定点。
 
@@ -615,7 +629,7 @@ def _digest_daily_at_for(self, rule: dict) -> str:
     由调用方决定优先级（汇总侧以每日定点为准）。"""
     if not self._conf_bool("digest_enabled", True):
         return ""
-    return _normalize_daily_at(rule.get("digest_daily_at"))
+    return self._digest_daily_at_configured(rule)
 
 
 def _digest_next_daily_ts(self, hhmm: str, now: float | None = None) -> float:

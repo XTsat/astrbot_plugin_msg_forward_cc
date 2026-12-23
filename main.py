@@ -1769,6 +1769,9 @@ class MsgForward(star.Star):
     def _digest_interval_for(self, rule: dict) -> int:
         return _config._digest_interval_for(self, rule)
 
+    def _digest_interval_configured(self, rule: dict) -> int:
+        return _config._digest_interval_configured(self, rule)
+
     def _digest_merge_min_count(self) -> int:
         return _config._digest_merge_min_count(self)
 
@@ -1810,6 +1813,9 @@ class MsgForward(star.Star):
 
     def _digest_daily_at_for(self, rule: dict) -> str:
         return _config._digest_daily_at_for(self, rule)
+
+    def _digest_daily_at_configured(self, rule: dict) -> str:
+        return _config._digest_daily_at_configured(self, rule)
 
     def _digest_next_daily_ts(self, hhmm: str, now: float | None = None) -> float:
         return _config._digest_next_daily_ts(self, hhmm, now)
