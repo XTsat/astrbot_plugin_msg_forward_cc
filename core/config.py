@@ -756,6 +756,20 @@ def _rule_digest_preserve_forward(self, rule: dict) -> bool:
     return self._digest_preserve_forward()
 
 
+def _digest_unpooled_interval_for(self, rule: dict) -> int:
+    """定时汇总模式下，未进池内容（「进汇总池的内容类型」没勾中的）的发送间隔（秒）。
+
+    0（默认）= 沿用原行为（普通流程：发送队列间隔 / 立即）；> 0 时这些内容走
+    发送队列但用这个独立间隔限流，与 `queue_interval_seconds` 分开管理——定时
+    汇总规则通常把队列间隔置 0，未进池内容需要单独设置节奏。"""
+    val = rule.get("digest_unpooled_interval_seconds")
+    try:
+        seconds = int(val) if val else 0
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(seconds, 86400))
+
+
 def _rule_queue_max_size(self, rule: dict) -> int:
     """解析某条规则生效的队列长度上限（条）。
 

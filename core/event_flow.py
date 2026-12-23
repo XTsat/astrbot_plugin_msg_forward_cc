@@ -108,6 +108,11 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
             digest_active = digest_minutes > 0 or bool(digest_daily_at)
             # 汇总同时照常转发：同一批消息照常走普通流程，另外再攒一份进汇总池
             digest_also_send = digest_active and self._digest_also_send(rule)
+            # 定时汇总模式下「进汇总池的内容类型」没勾中的内容仍走普通流程；这些内容
+            # 可用独立间隔限流（与发送队列间隔分开管理，0=沿用原行为）
+            unpooled_interval = (
+                self._digest_unpooled_interval_for(rule) if digest_active else 0
+            )
             # 哪些内容类型进池：未配置=全部选中类型都进（旧行为）；配置了则只攒那几类，
             # 其余类型照常走普通流程（例如只让文字和图片进池，聊天记录直接发出去）
             digest_types = _digest_types_for(rule, allowed) if digest_active else set()
@@ -343,9 +348,21 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         # 整条消息都进池：普通流程不再发（旧行为）
                         continue
 
+                # 定时汇总模式下未进池的内容仍走普通流程：规则单独配置的「未进池内容的
+                # 发送间隔」只作用于这些内容，优先级高于发送队列间隔，也不受发送队列
+                # 总开关关闭影响（它是汇总侧自己的节奏设置）
+                eff_interval = queue_interval
+                if digest_active and not digest_also_send and unpooled_interval > 0:
+                    eff_interval = unpooled_interval
+                    if native_ready and queue_native_info is None:
+                        queue_native_info = {
+                            "platform_id": str(event.get_platform_id() or ""),
+                            "message_id": _native_forward_message_id(event),
+                        }
+
                 # 队列模式：按 queue_localize_media 策略决定入队前是否本地化媒体，
                 # 再交给后台 worker 按间隔依次转发
-                if queue_interval > 0:
+                if eff_interval > 0:
                     # 原生转发条目成功时根本用不到这份重建链（worker 先让协议端搬），
                     # 记录里几十张图在入队前白下载一遍还拖慢同群后续消息；auto/off
                     # 下直接复用源端链，真回退时再走发送侧的注册 / 重下 / 占位兜底。
@@ -378,7 +395,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         [Plain(text=header_text)] + queue_chain if header_text else queue_chain
                     )
                     self._enqueue_send(
-                        target, event.chain_result(queued_chain), queue_interval,
+                        target, event.chain_result(queued_chain), eff_interval,
                         base_chain, header_solo, await _has_media(),
                         use_proxy, proxy_url,
                         rule_key=rule_key, rule_label=f"#{rid}",

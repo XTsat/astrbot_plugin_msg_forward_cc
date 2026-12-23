@@ -406,6 +406,7 @@ def _rule_rows(self) -> list[dict]:
             "digest_minutes": digest_minutes,
             "digest_daily_at": digest_daily,
             "digest_also_send": self._digest_also_send(rule),
+            "digest_unpooled_interval": self._digest_unpooled_interval_for(rule),
             "digest_preserve_forward": self._rule_digest_preserve_forward(rule),
             "digest_preserve_forward_raw": _rule_tristate_raw(rule, "digest_preserve_forward"),
             "digest_has_types": bool(rule.get("digest_content_types")),
@@ -1154,6 +1155,18 @@ def _act_rule_quick_update(self, body: dict) -> str:
             if not digest_keys:
                 raise PanelActionError("未知的汇总内容类型")
             rule["digest_content_types"] = digest_keys
+    if "digest_unpooled_interval_seconds" in body:
+        raw_ui = body.get("digest_unpooled_interval_seconds")
+        if raw_ui in (None, ""):
+            rule.pop("digest_unpooled_interval_seconds", None)
+        else:
+            try:
+                unpooled_interval = int(raw_ui)
+            except (TypeError, ValueError):
+                raise PanelActionError("未进池内容的发送间隔必须是整数（秒）")
+            if unpooled_interval < 0 or unpooled_interval > 86400:
+                raise PanelActionError("未进池内容的发送间隔需在 0–86400 秒之间")
+            rule["digest_unpooled_interval_seconds"] = unpooled_interval
     if "digest_preserve_forward" in body:
         dpf = _tristate_value(body.get("digest_preserve_forward"))
         if dpf == "inherit":
@@ -1170,6 +1183,7 @@ def _act_rule_quick_update(self, body: dict) -> str:
             rule["digest_interval_minutes"] = 0
             rule.pop("digest_daily_at", None)
             rule.pop("digest_also_send", None)
+            rule.pop("digest_unpooled_interval_seconds", None)
         elif mode == "queue":
             try:
                 interval = int(body.get("queue_interval_seconds") or 0)
@@ -1181,6 +1195,7 @@ def _act_rule_quick_update(self, body: dict) -> str:
             rule["digest_interval_minutes"] = 0
             rule.pop("digest_daily_at", None)
             rule.pop("digest_also_send", None)
+            rule.pop("digest_unpooled_interval_seconds", None)
         else:
             try:
                 minutes = int(body.get("digest_interval_minutes") or 0)

@@ -1781,6 +1781,9 @@ class MsgForward(star.Star):
     def _rule_digest_preserve_forward(self, rule: dict) -> bool:
         return _config._rule_digest_preserve_forward(self, rule)
 
+    def _digest_unpooled_interval_for(self, rule: dict) -> int:
+        return _config._digest_unpooled_interval_for(self, rule)
+
     def _digest_also_send_for(self, rule: dict) -> bool:
         return _config._digest_also_send_for(self, rule)
 

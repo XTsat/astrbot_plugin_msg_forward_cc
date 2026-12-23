@@ -134,6 +134,8 @@ const els = {
   graphDigestPreserve: document.getElementById("graph-digest-preserve"),
   graphDigestContentField: document.getElementById("graph-digest-content-field"),
   graphDigestContentTypes: document.getElementById("graph-digest-content-types"),
+  graphDigestUnpooledField: document.getElementById("graph-digest-unpooled-field"),
+  graphDigestUnpooled: document.getElementById("graph-digest-unpooled"),
   graphQueueInterval: document.getElementById("graph-queue-interval"),
   graphDigestField: document.getElementById("graph-digest-field"),
   graphDigestMinutes: document.getElementById("graph-digest-minutes"),
@@ -1848,6 +1850,7 @@ function setGraphEditMode(mode) {
   els.graphAlsoField.hidden = mode !== "digest";
   els.graphDigestPreserveField.hidden = mode !== "digest";
   els.graphDigestContentField.hidden = mode !== "digest";
+  els.graphDigestUnpooledField.hidden = mode !== "digest";
   updateGraphCooldownHint();
 }
 
@@ -2060,6 +2063,7 @@ function renderGraphEditor() {
   els.graphDigestMinutes.value = String(rule.digest_minutes > 0 ? rule.digest_minutes : 60);
   els.graphDigestDaily.value = rule.digest_daily_at || "";
   els.graphDigestAlso.checked = Boolean(rule.digest_also_send);
+  els.graphDigestUnpooled.value = String(rule.digest_unpooled_interval || 0);
   setGraphEditMode(rule.forward_mode || "direct");
   updateGraphInheritFields();
   positionGraphEditor(selectedGraphNode());
@@ -2981,6 +2985,7 @@ function bindEvents() {
         .map((chip) => chip.dataset.dct)
         .filter(Boolean);
       payload.digest_preserve_forward = els.graphDigestPreserve.value;
+      payload.digest_unpooled_interval_seconds = Number(els.graphDigestUnpooled.value) || 0;
     }
     await performAction("rule_quick_update", payload);
   });
