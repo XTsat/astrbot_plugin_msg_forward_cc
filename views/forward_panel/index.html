@@ -126,6 +126,25 @@
               </div>
               <div class="tag-row" id="graph-rule-info"></div>
               <details class="graph-section" open>
+                <summary class="graph-section-title">会话</summary>
+                <div class="graph-section-body">
+                  <div class="field">
+                    <div class="field-label field-label-row">
+                      <span>来源会话（每行一条 UMO）</span>
+                      <button type="button" class="small umo-pick-btn" data-umo-pick="graph-sources">选择会话</button>
+                    </div>
+                    <textarea class="textarea" id="graph-sources" rows="2" placeholder="aiocqhttp:GroupMessage:123456" spellcheck="false"></textarea>
+                  </div>
+                  <div class="field">
+                    <div class="field-label field-label-row">
+                      <span>目标会话（每行一条 UMO）</span>
+                      <button type="button" class="small umo-pick-btn" data-umo-pick="graph-targets">选择会话</button>
+                    </div>
+                    <textarea class="textarea" id="graph-targets" rows="2" placeholder="aiocqhttp:GroupMessage:654321" spellcheck="false"></textarea>
+                  </div>
+                </div>
+              </details>
+              <details class="graph-section" open>
                 <summary class="graph-section-title">基础</summary>
                 <div class="graph-section-body">
                   <div class="form-grid graph-form-grid">

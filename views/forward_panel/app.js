@@ -108,6 +108,8 @@ const els = {
   graphSourceNewRule: document.getElementById("graph-source-new-rule"),
   graphEnabled: document.getElementById("graph-enabled"),
   graphHideHeader: document.getElementById("graph-hide-header"),
+  graphSources: document.getElementById("graph-sources"),
+  graphTargets: document.getElementById("graph-targets"),
   graphContentTypes: document.getElementById("graph-content-types"),
   graphContentInherit: document.getElementById("graph-content-inherit"),
   graphModeChips: document.getElementById("graph-mode-chips"),
@@ -2017,6 +2019,8 @@ function renderGraphEditor() {
   if (els.graphRuleInfo) els.graphRuleInfo.innerHTML = ruleTagList(rule);
   renderGraphEnabledButton(Boolean(rule.enabled));
   els.graphHideHeader.checked = Boolean(rule.hide_header);
+  els.graphSources.value = (rule.sources || []).join("\n");
+  els.graphTargets.value = (rule.targets || []).join("\n");
   els.graphCooldown.value = rule.cooldown_custom ? String(rule.cooldown ?? 0) : "";
   els.graphFilterMode.value = rule.filter_mode || "inherit";
   els.graphFilterPatterns.value = (rule.filter_patterns || []).join("\n");
@@ -2649,7 +2653,7 @@ async function openUmoPicker(targetId) {
   if (!textarea || !els.umoPicker) return;
   state.umoPickerTarget = targetId;
   state.umoPickerSelected = new Set(splitUmoLines(textarea.value));
-  els.umoPickerTitle.textContent = targetId === "rule-sources" ? "选择来源会话" : "选择目标会话";
+  els.umoPickerTitle.textContent = targetId.includes("source") ? "选择来源会话" : "选择目标会话";
   els.umoPickerSearch.value = "";
   els.umoPickerList.innerHTML = '<li class="umo-picker-empty">正在读取会话列表…</li>';
   els.umoPickerHint.textContent = "";
@@ -2952,6 +2956,8 @@ function bindEvents() {
     const payload = {
       id,
       hide_header: els.graphHideHeader.checked,
+      sources: els.graphSources.value.trim(),
+      targets: els.graphTargets.value.trim(),
       filter_mode: els.graphFilterMode.value,
       filter_patterns: els.graphFilterPatterns.value.trim(),
       sender_filter_mode: els.graphSenderFilterMode.value,
@@ -3028,6 +3034,12 @@ function bindEvents() {
     }
   });
   els.ruleForm.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-umo-pick]");
+    if (!button) return;
+    event.preventDefault();
+    openUmoPicker(button.dataset.umoPick);
+  });
+  els.graphForm.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-umo-pick]");
     if (!button) return;
     event.preventDefault();
