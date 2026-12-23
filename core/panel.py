@@ -956,6 +956,11 @@ def _act_rule_delete(self, body: dict) -> str:
         tail = f"；其待汇总的 {dropped} 条消息已一并丢弃"
     elif merged:
         tail = "；其待汇总消息已并入同来源规则的汇总池"
+    qmoved, qdropped = self._queue_reconcile_buckets()
+    if qdropped:
+        tail += f"；其发送队列里的 {qdropped} 条待发消息已丢弃"
+    elif qmoved:
+        tail += f"；其发送队列里的 {qmoved} 条待发消息已改投同来源规则的新目标"
     return f"🗑️ 已删除规则 #{idx + 1}（{self._rule_name(removed)}）{tail}"
 
 
@@ -1025,6 +1030,11 @@ def _act_rule_set_source(self, body: dict) -> str:
         tail = f"；其待汇总的 {dropped} 条消息已丢弃"
     elif merged:
         tail = "；其待汇总消息已并回对应汇总池"
+    qmoved, qdropped = self._queue_reconcile_buckets()
+    if qdropped:
+        tail += f"；其发送队列里的 {qdropped} 条待发消息已丢弃"
+    elif qmoved:
+        tail += f"；其发送队列里的 {qmoved} 条待发消息已改投新目标"
     return f"✅ 规则 #{idx + 1}（{self._rule_name(rule)}）来源已更新{tail}"
 
 
@@ -1239,6 +1249,11 @@ def _act_rule_quick_update(self, body: dict) -> str:
             tail = f"；旧汇总池的 {dropped} 条消息已丢弃"
         elif merged:
             tail = "；旧汇总池消息已并回对应汇总池"
+        qmoved, qdropped = self._queue_reconcile_buckets()
+        if qdropped:
+            tail += f"；发送队列里 {qdropped} 条待发消息已丢弃"
+        elif qmoved:
+            tail += f"；发送队列里 {qmoved} 条待发消息已改投新目标"
     if _digest_sync_rule_pools(self, rule):
         tail += "；现有汇总池已按新周期 / 设置更新"
     return f"✅ 规则 #{idx + 1}（{self._rule_name(rule)}）已更新{tail}"

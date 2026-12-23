@@ -194,6 +194,8 @@ class MsgForward(star.Star):
     async def initialize(self):
         # 恢复上次未发送完的持久化队列（重启/重载不丢消息）
         self._restore_persisted_queue()
+        # 停机 / 重载期间规则若改过来源 / 目标：旧标识下的积压按现行规则并入新目标
+        self._queue_reconcile_buckets()
         self._queue_worker_task = asyncio.create_task(self._queue_worker())
         # 恢复上次未发送的定时汇总池，并启动汇总 worker（过期的池子会立刻补发）
         self._digest_restore()
@@ -401,6 +403,11 @@ class MsgForward(star.Star):
             tail = f"；其待汇总的 {dropped} 条消息已一并丢弃"
         elif merged:
             tail = "；其待汇总消息已并入同来源规则的汇总池"
+        qmoved, qdropped = self._queue_reconcile_buckets()
+        if qdropped:
+            tail += f"；其发送队列里的 {qdropped} 条待发消息已丢弃"
+        elif qmoved:
+            tail += f"；其发送队列里的 {qmoved} 条待发消息已改投同来源规则的新目标"
         yield event.plain_result(
             f"🗑️ 已删除规则 #{rid}（{self._rule_name(removed)}）{tail}"
         )
@@ -1724,6 +1731,9 @@ class MsgForward(star.Star):
     def _clear_queue_now(self) -> tuple[int, int | None]:
         return _queue._clear_queue_now(self)
 
+    def _queue_reconcile_buckets(self) -> tuple[int, int]:
+        return _queue._queue_reconcile_buckets(self)
+
     async def _queue_flush_guard(self) -> None:
         return await _queue._queue_flush_guard(self)
 
@@ -2110,6 +2120,11 @@ class MsgForward(star.Star):
             tail = f"其待汇总的 {dropped} 条消息已一并丢弃。"
         elif merged:
             tail = "其待汇总消息已并入同来源规则的汇总池。"
+        qmoved, qdropped = self._queue_reconcile_buckets()
+        if qdropped:
+            tail += f"其发送队列里的 {qdropped} 条待发消息已丢弃。"
+        elif qmoved:
+            tail += f"其发送队列里的 {qmoved} 条待发消息已改投同来源规则的新目标。"
         return f"已删除规则 #{rid}（{self._rule_name(removed)}）。{tail}"
 
     # ----- WebUI 转发面板（views/forward_panel）-----

@@ -874,6 +874,221 @@ def _queue_reorder_bucket(self, rule_key: str, order: list[str]) -> bool:
     return True
 
 
+def _queue_rule_index(self) -> list[tuple[str, list[str], str, dict]]:
+    """当前配置里每条规则的四元组：(规则标识, 目标列表, 展示标签, 规则本身)。
+
+    与 `core/digest.py` 的 `_digest_rule_index` 同形，供队列桶校对按现行规则找归属。"""
+    index: list[tuple[str, list[str], str, dict]] = []
+    for idx, rule in enumerate(self.config.get("rules", []), start=1):
+        if not isinstance(rule, dict):
+            continue
+        index.append((self._rule_key(rule), self._umo_list(rule, "target_umo"), f"#{idx}", rule))
+    return index
+
+
+def _queue_apply_persisted_reconcile(self, claims: dict[str, dict],
+                                     clones: list[tuple[str, str, dict]],
+                                     removed: set[str]) -> None:
+    """把队列桶校对的结果同步进 queue.json：改目标 / 换规则键 / 新增副本 / 丢弃。"""
+    try:
+        persisted = self._load_persisted_queue()
+        if not persisted:
+            return
+        by_uid = {str(e.get("uid") or ""): e for e in persisted if isinstance(e, dict)}
+        out: list = []
+        for e in persisted:
+            if not isinstance(e, dict):
+                out.append(e)
+                continue
+            uid = str(e.get("uid") or "")
+            if uid in removed:
+                continue
+            if uid in claims:
+                updated = dict(e)
+                updated.update(claims[uid])
+                out.append(updated)
+            else:
+                out.append(e)
+        for src_uid, _new_uid, fields in clones:
+            src = by_uid.get(src_uid)
+            if not isinstance(src, dict):
+                continue
+            cloned = dict(src)
+            cloned.update(fields)
+            out.append(cloned)
+        if out != persisted:
+            self._save_persisted_queue(out)
+    except Exception as e:
+        logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 队列校对写盘失败（不影响本次入队）：{e}")
+
+
+def _queue_reconcile_buckets(self) -> tuple[int, int]:
+    """规则改了来源 / 目标后，把旧规则标识下的发送队列积压并入现行规则的新目标。
+
+    队列桶按稳定规则标识（`来源=>目标列表#rule_id`）分桶：改来源 / 目标后标识就变了，
+    旧桶里的积压若不校对会继续按**旧目标**发出（目标可能已被删掉），面板里这条规则
+    的积压也会显示为 0。处理与汇总池校对（`_digest_reconcile_pools`）同一套：按规则
+    标识里的 rule_id 认回同一条规则（认不到再按来源 / 目标找），把旧条目按「同一条
+    源消息」去重后改投它每个新目标的桶；规则整条被删则丢弃并记失败。正在发送中的
+    桶跳过（避免与 worker 抢同一批条目），留到下次校对。返回 (并入条数, 丢弃条数)。"""
+    buckets = getattr(self, "_rule_queues", None)
+    if not isinstance(buckets, dict) or not buckets:
+        return 0, 0
+    if "rules" not in self.config:
+        return 0, 0
+    rules = _queue_rule_index(self)
+    valid_keys = {r[0] for r in rules}
+    moved_total = 0
+    dropped_total = 0
+    changed = False
+    claims: dict[str, dict] = {}
+    clones: list[tuple[str, str, dict]] = []
+    removed_uids: set[str] = set()
+    seen: set[tuple[str, str, str]] = set()
+    for key in list(buckets.keys()):
+        if key in valid_keys:
+            continue
+        q = buckets.get(key)
+        items = [it for it in (getattr(q, "_queue", []) or []) if isinstance(it, dict)]
+        if not items:
+            buckets.pop(key, None)
+            self._queue_rule_counts.pop(key, None)
+            changed = True
+            continue
+        if self._has_live_queue_task(key):
+            continue
+        old_base, _hash, old_rule_id = key.partition("#")
+        old_sources, _sep, old_targets_text = old_base.partition("=>")
+        old_targets = [t for t in old_targets_text.split("|") if t]
+        candidates = [
+            r for r in rules
+            if old_rule_id and str(r[3].get("rule_id") or "").strip() == old_rule_id
+        ]
+        if not candidates:
+            candidates = [r for r in rules if r[0].partition("=>")[0] == old_sources]
+        if not candidates:
+            candidates = [r for r in rules if any(t in r[1] for t in old_targets)]
+        buckets.pop(key, None)
+        self._queue_rule_counts.pop(key, None)
+        changed = True
+        if not candidates:
+            dropped_total += len(items)
+            for it in items:
+                uid = str(it.get("uid") or "")
+                if uid:
+                    removed_uids.add(uid)
+                    _track_mark(
+                        self, f"q:{uid}", status="failed",
+                        detail="所属规则已删除，待发消息被丢弃",
+                    )
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 发送队列所属规则已不存在"
+                f"（{key or '?'}），丢弃其 {len(items)} 条待发消息"
+            )
+            continue
+        # 同一来源的规则可能不止一条：优先目标重合最多的，其次配置顺序靠前的
+        best = candidates[0]
+        best_overlap = -1
+        for cand in candidates:
+            overlap = len(set(old_targets) & set(cand[1]))
+            if overlap > best_overlap:
+                best, best_overlap = cand, overlap
+        new_key, new_targets, new_label, new_rule = best
+        if not new_targets:
+            dropped_total += len(items)
+            for it in items:
+                uid = str(it.get("uid") or "")
+                if uid:
+                    removed_uids.add(uid)
+                    _track_mark(
+                        self, f"q:{uid}", status="failed",
+                        detail="规则已没有目标会话，待发消息被丢弃",
+                    )
+            logger.warning(
+                f"⚠️ [astrbot_plugin_msg_forward_cc] 规则 {new_label} 已没有目标会话，"
+                f"丢弃其旧队列的 {len(items)} 条待发消息"
+            )
+            continue
+        new_rule_name = str(new_rule.get("remark") or "").strip()
+        # 同一条源消息在多个旧目标桶里各有一条副本（trace_id 相同）；按它去重
+        groups: dict[str, list[dict]] = {}
+        for it in items:
+            tid = str(it.get("trace_id") or "")
+            ident = f"t:{tid}" if tid else f"u:{it.get('uid') or id(it)}"
+            groups.setdefault(ident, []).append(it)
+        new_q = self._rule_queue(new_key)
+        batch_enabled = self._queue_batch_targets()
+        moved_dues: list[float] = []
+        added = 0
+        for ident, group in groups.items():
+            # 代表条目：优先原本就发往现存目标的副本（沿用它的链、头文本与计划时刻）
+            rep = next((it for it in group if it.get("target") in new_targets), group[0])
+            rep_uid = str(rep.get("uid") or "")
+            group_batch = f"{new_key}#{secrets.token_hex(4)}" if batch_enabled else ""
+            used_rep_uids: set[str] = set()
+            for idx_t, target in enumerate(new_targets):
+                if (new_key, target, ident) in seen:
+                    continue
+                seen.add((new_key, target, ident))
+                if idx_t == 0 and rep_uid:
+                    uid = rep_uid
+                else:
+                    uid = secrets.token_hex(8)
+                new_item = dict(rep)
+                new_item["uid"] = uid
+                new_item["target"] = target
+                new_item["rule_key"] = new_key
+                new_item["rule_label"] = new_label
+                new_item["rule_name"] = new_rule_name
+                new_item["batch"] = group_batch
+                new_q.put_nowait(new_item)
+                moved_dues.append(float(new_item.get("due_at") or 0.0))
+                added += 1
+                fields = {
+                    "uid": uid,
+                    "target": target,
+                    "rule_key": new_key,
+                    "rule_label": new_label,
+                    "rule_name": new_rule_name,
+                    "batch": group_batch,
+                }
+                if uid == rep_uid:
+                    claims[uid] = fields
+                    used_rep_uids.add(uid)
+                else:
+                    clones.append((rep_uid, uid, fields))
+                # 转发记录跟着改到新目标：复用旧 uid 的原地更新，新 uid 另记一条
+                chain = (
+                    getattr(new_item.get("result"), "chain", None)
+                    or new_item.get("sanitized_chain")
+                    or []
+                )
+                _track_forward(
+                    self, key=f"q:{uid}", status="queued", via="queue",
+                    summary=_chain_summary(chain), media=_chain_media(chain),
+                    source=str(new_item.get("source_umo") or ""), target=target,
+                    trace_id=str(new_item.get("trace_id") or ""),
+                    rule_key=new_key, rule_label=new_label, rule_name=new_rule_name,
+                )
+            for it in group:
+                other_uid = str(it.get("uid") or "")
+                if other_uid and other_uid not in used_rep_uids:
+                    removed_uids.add(other_uid)
+                    _track_mark(
+                        self, f"q:{other_uid}", status="failed",
+                        detail="规则目标已变更，该副本已并入新目标，不再单独发送",
+                    )
+        if moved_dues:
+            new_q.last_due = max(new_q.last_due, max(moved_dues))
+        if added:
+            self._queue_rule_counts[new_key] = self._queue_rule_counts.get(new_key, 0) + added
+            moved_total += added
+    if changed:
+        _queue_apply_persisted_reconcile(self, claims, clones, removed_uids)
+        self._queue_wake.set()
+    return moved_total, dropped_total
+
+
 def _restore_persisted_queue(self):
     """重启/重载后把磁盘上未发送完的队列条目重新入队。
 
