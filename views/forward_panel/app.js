@@ -704,6 +704,16 @@ function bindInlineSettings(root, getFields) {
   });
 }
 
+function inlineEditingActive(root) {
+  // 有设置卡正在编辑时不要重绘这块：innerHTML 重建会把未提交的输入和焦点一起丢掉
+  if (!root) return false;
+  if (root.querySelector && root.querySelector("[data-inline-edit].is-editing")) return true;
+  const active = document.activeElement;
+  return Boolean(
+    active && active.closest && root.contains(active) && active.closest("[data-inline-edit]")
+  );
+}
+
 function setCount(element, value) {
   if (!element) return;
   element.textContent = value > 0 ? String(value) : "";
@@ -1298,9 +1308,11 @@ function renderQueue() {
       tone: queue.pending > 0 ? "warn" : "",
     },
   ];
-  els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [])
-    + statusCards.map(statCard).join("");
-  applyCardsColumns(els.queueStatus);
+  if (!inlineEditingActive(els.queueStatus)) {
+    els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [])
+      + statusCards.map(statCard).join("");
+    applyCardsColumns(els.queueStatus);
+  }
   els.btnQueueFlush.disabled = queue.pending === 0;
   els.btnQueueClear.disabled = queue.pending === 0;
 
@@ -1362,9 +1374,11 @@ function renderDigest() {
       tone: digest.pending > 0 ? "warn" : "",
     },
   ];
-  els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [])
-    + statusCards.map(statCard).join("");
-  applyCardsColumns(els.digestStatus);
+  if (!inlineEditingActive(els.digestStatus)) {
+    els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [])
+      + statusCards.map(statCard).join("");
+    applyCardsColumns(els.digestStatus);
+  }
   els.btnDigestFlush.disabled = digest.pending === 0;
   els.btnDigestClear.disabled = digest.pending === 0;
 
