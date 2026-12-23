@@ -451,6 +451,40 @@ def _media_files_of_chain(chain, out: set) -> None:
                     _media_files_of_chain(node.content or [], out)
 
 
+def _queue_media_files(self, *, exclude_uid: str = "") -> set[str]:
+    """收集发送队列条目引用的本地媒体缓存文件（可排除某一条待删条目）。"""
+    files: set[str] = set()
+    for q in getattr(self, "_rule_queues", {}).values():
+        for item in list(getattr(q, "_queue", []) or []):
+            if not isinstance(item, dict):
+                continue
+            if exclude_uid and str(item.get("uid") or "") == exclude_uid:
+                continue
+            _media_files_of_chain(item.get("sanitized_chain") or [], files)
+            _media_files_of_chain(item.get("card_rebuilt_chain") or [], files)
+            result = item.get("result")
+            _media_files_of_chain(getattr(result, "chain", None) or [], files)
+    return files
+
+
+def _digest_pool_media_files(self) -> set[str]:
+    """收集定时汇总池仍在引用的本地媒体缓存文件。
+
+    「汇总的同时照常转发」时队列条目与汇总池共用同一份本地化链（避免同一批媒体
+    下载两遍），队列条目被删除 / 清空时这些文件仍归池子所有，不能一起删掉——否则
+    池子到点发送时只剩「源文件不可达」占位，且每轮重试都会失败。"""
+    files: set[str] = set()
+    pools = getattr(self, "_digest_pool_store", None)
+    if isinstance(pools, dict):
+        for pool in pools.values():
+            if not isinstance(pool, dict):
+                continue
+            for item in pool.get("items") or ():
+                if isinstance(item, dict):
+                    _media_files_of_chain(item.get("chain") or [], files)
+    return files
+
+
 def _flush_snapshot_pending(self) -> bool:
     """「立即排空」触发时快照的条目是否还有没发出去的。
 
@@ -516,7 +550,10 @@ def _clear_queue_now(self) -> tuple[int, int | None]:
         self._save_persisted_queue([])
     except Exception as e:
         logger.warning(f"⚠️ [astrbot_plugin_msg_forward_cc] 清空持久化队列失败：{e}")
-    cache_deleted = _remove_media_files(queued_files)
+    # 汇总池与队列可能共用同一批本地化媒体（「汇总的同时照常转发」时直接复用那条
+    # 链），这些文件还归池子所有，清队列时不能跟着删掉
+    shared_with_pool = _digest_pool_media_files(self)
+    cache_deleted = _remove_media_files(queued_files - shared_with_pool)
     return n, cache_deleted
 
 
@@ -770,6 +807,9 @@ def _queue_item_delete(self, uid: str) -> bool:
     result = item.get("result")
     _media_files_of_chain(getattr(result, "chain", None) or [], files)
     if files:
+        # 别的队列条目或定时汇总池还在引用的文件不能删（汇总共存时共用同一条链）
+        files -= _digest_pool_media_files(self)
+        files -= _queue_media_files(self)
         _remove_media_files(files)
     self._queue_wake.set()
     return True
