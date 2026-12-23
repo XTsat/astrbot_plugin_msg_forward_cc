@@ -334,7 +334,7 @@ def _act_settings_update(self, body: dict) -> str:
     if not isinstance(values, dict):
         raise PanelActionError("缺少设置内容")
     fields = {field["key"]: field for field in _GLOBAL_SETTINGS_FIELDS}
-    saved = 0
+    pending: list[tuple[str, object]] = []
     for key, raw in values.items():
         field = fields.get(str(key))
         if field is None:
@@ -367,11 +367,14 @@ def _act_settings_update(self, body: dict) -> str:
             value = "" if raw is None else str(raw)
             if len(value) > 20000:
                 raise PanelActionError(f"「{label}」内容过长")
-        self._conf_set(field["key"], value)
-        saved += 1
-    if saved:
-        _save_config(self)
-    return f"✅ 全局设置已保存（{saved} 项）"
+        pending.append((field["key"], value))
+    if not pending:
+        return "✅ 全局设置已保存（0 项）"
+    # 全部校验通过后才写：中途某项不合法时不能留下前一串已生效的设置
+    for key, value in pending:
+        self._conf_set(key, value)
+    _save_config(self)
+    return f"✅ 全局设置已保存（{len(pending)} 项）"
 
 
 # ----- 只读状态 -----
@@ -1028,6 +1031,9 @@ def _act_rule_set_source(self, body: dict) -> str:
 def _act_rule_quick_update(self, body: dict) -> str:
     """节点图编辑器的快捷修改：启停 / 隐藏来源头 / 目标会话 / 内容类型 / 转发方式与池子。"""
     rules, idx, rule = _require_rule(self, body.get("id"))
+    # 在副本上改：后面任一字段校验失败抛 PanelActionError 时，前面已改的字段
+    # 不能留在内存配置里（返回 400 却已生效，刷新页面看到半套改动）
+    rule = copy.deepcopy(rule)
     if "enabled" in body:
         rule["enabled"] = bool(body.get("enabled"))
     if "hide_header" in body:
@@ -1223,6 +1229,7 @@ def _act_rule_quick_update(self, body: dict) -> str:
             else:
                 rule.pop("digest_also_send", None)
 
+    rules[idx] = rule
     self.config["rules"] = rules
     _save_config(self)
     tail = ""
