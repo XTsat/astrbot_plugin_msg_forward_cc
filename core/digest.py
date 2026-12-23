@@ -514,9 +514,19 @@ def _digest_reconcile_pools(self) -> tuple[int, int]:
         changed = True
         if not items:
             continue
-        old_sources, _sep, old_targets_text = old_key.partition("=>")
+        # 规则标识 = 来源=>目标列表#rule_id：先剥掉 rule_id 后缀再拆目标，否则最后
+        # 一个目标会带着「#rule_id」，与规则的目标列表永远对不上，重合计数全落空
+        old_base, _hash, old_rule_id = old_key.partition("#")
+        old_sources, _sep, old_targets_text = old_base.partition("=>")
         old_targets = [t for t in old_targets_text.split("|") if t]
-        candidates = [r for r in rules if r[0].partition("=>")[0] == old_sources]
+        # 标识里带着 rule_id：改过来源 / 目标的同一条规则能凭它认回来。只按来源挑
+        # 候选时，同来源的另一条规则会被当成目标——改目标反而把消息发到别的群
+        candidates = [
+            r for r in rules
+            if old_rule_id and str(r[3].get("rule_id") or "").strip() == old_rule_id
+        ]
+        if not candidates:
+            candidates = [r for r in rules if r[0].partition("=>")[0] == old_sources]
         if not candidates:
             # 来源也改了 / 规则被删：退一步按「目标是否仍被某条规则使用」来猜
             candidates = [r for r in rules if target in r[1]]
