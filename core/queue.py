@@ -856,16 +856,25 @@ def _queue_reorder_bucket(self, rule_key: str, order: list[str]) -> bool:
         return False
     current = [it for it in items if isinstance(it, dict)]
     uids = [str(it.get("uid") or "") for it in current]
-    if sorted(order) != sorted(uids):
+    requested = [str(uid or "") for uid in order]
+    uid_set = set(uids)
+    if len(set(requested)) != len(requested) or any(u not in uid_set for u in requested):
         raise ValueError("队列顺序与当前待发消息不匹配，请刷新后重试")
+    # 面板只回前一部分待发条目（预览上限）时会提交可见条目的顺序：允许传子集，
+    # 把这些条目按给定顺序放回它们原来占的位置，没显示出来的条目保持原位
     by_uid = {str(it.get("uid") or ""): it for it in current}
-    new_items = [by_uid[uid] for uid in order]
+    wanted = set(requested)
+    slots = [i for i, uid in enumerate(uids) if uid in wanted]
+    new_items = list(current)
+    for slot, uid in zip(slots, requested):
+        new_items[slot] = by_uid[uid]
     if self._queue_pacing_mode() == "per_message":
-        dues = sorted(float(it.get("due_at") or 0.0) for it in new_items)
-        for it, due in zip(new_items, dues):
-            it["due_at"] = due
-        if dues:
-            q.last_due = max(dues)
+        dues = sorted(float(new_items[slot].get("due_at") or 0.0) for slot in slots)
+        for slot, due in zip(slots, dues):
+            new_items[slot]["due_at"] = due
+        all_dues = [float(it.get("due_at") or 0.0) for it in new_items]
+        if all_dues:
+            q.last_due = max(all_dues)
     extras = [it for it in items if not isinstance(it, dict)]
     items.clear()
     items.extend(new_items + extras)
