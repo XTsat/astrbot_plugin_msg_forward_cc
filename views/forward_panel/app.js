@@ -46,6 +46,7 @@ const state = {
   contentCatalog: [],
   defaultContentTypes: [],
   defaultCooldown: 0,
+  defaultHideHeader: false,
   settingsData: null,
   settingsActiveGroup: 0,
   settingsDirty: false,
@@ -511,6 +512,7 @@ async function loadState(options = {}) {
       ? data.default_content_types_keys
       : [];
     state.defaultCooldown = Number(data.default_cooldown || 0);
+    state.defaultHideHeader = Boolean(data.default_hide_header);
     state.umoInfo = { ...state.umoInfo, ...(data.umo_info || {}) };
     if (!state.chatSideLoaded) {
       const savedSide = data.ui && data.ui.chat_side;
@@ -3341,7 +3343,10 @@ function bindEvents() {
 
   els.btnRuleAdd.addEventListener("click", () => {
     els.ruleForm.hidden = !els.ruleForm.hidden;
-    if (!els.ruleForm.hidden) els.ruleSources.focus();
+    if (!els.ruleForm.hidden) {
+      els.ruleHideHeader.checked = Boolean(state.defaultHideHeader);
+      els.ruleSources.focus();
+    }
   });
   els.btnRuleCancel.addEventListener("click", () => {
     els.ruleForm.hidden = true;
@@ -3654,7 +3659,7 @@ function bindEvents() {
     els.ruleSources.value = (group.sources || []).join("\n");
     els.ruleTargets.value = "";
     els.ruleRemark.value = "";
-    els.ruleHideHeader.checked = true;
+    els.ruleHideHeader.checked = Boolean(state.defaultHideHeader);
     els.ruleForm.hidden = false;
     state.graphSelected = null;
     updateGraphSelectionClasses();

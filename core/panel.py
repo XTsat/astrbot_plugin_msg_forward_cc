@@ -696,6 +696,7 @@ def _panel_state(self) -> dict:
         "digest": _digest_state(self),
         "ui": _panel_ui_load(self),
         "default_cooldown": int(self._conf_get("default_cooldown_seconds", 0) or 0),
+        "default_hide_header": bool(self._conf_get("default_hide_header", False)),
         "content_types": [{"key": key, "label": label} for key, label in CONTENT_TYPES.items()],
         "default_content_types_keys": [
             key for key in CONTENT_TYPES if key in _content_types_for({}, self.config)
@@ -917,9 +918,13 @@ def _act_rule_add(self, body: dict) -> str:
     remark = str(body.get("remark") or "").strip()
     if len(remark) > 60:
         raise PanelActionError("备注最长 60 个字符")
-    idx = self._add_rule(
-        "\n".join(sources), "\n".join(targets), bool(body.get("hide_header"))
+    raw_hide_header = body.get("hide_header")
+    hide_header = (
+        bool(self._conf_get("default_hide_header", False))
+        if raw_hide_header is None
+        else bool(raw_hide_header)
     )
+    idx = self._add_rule("\n".join(sources), "\n".join(targets), hide_header)
     if remark:
         rules = list(self.config.get("rules", []))
         if 0 < idx <= len(rules) and isinstance(rules[idx - 1], dict):

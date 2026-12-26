@@ -148,7 +148,7 @@
 
 | 配置项 | key | 类型/默认 | 说明 |
 |------|------|------|------|
-| 默认隐藏来源信息头 | `default_hide_header` | bool, false | 新建规则默认隐藏来源头 |
+| 默认隐藏来源信息头 | `default_hide_header` | bool, false | 新建规则默认隐藏来源头；面板新建规则表单按它预勾选，`rule_add` 未传 `hide_header` 时也按它兜底 |
 | 来源信息头模板 | `header_template` | text | 变量 `{sender_name}` 发送者昵称、`{sender_id}` 发送者 ID、`{platform}` 平台名称、`{msg_type}` 消息类型（群组 / 私聊）、`{conversation_id}` 会话 ID、`{time}` 发送时间（HH:MM）；默认填入内置格式，可直接修改，留空同样回退内置格式 |
 | 消息过滤模式 | `filter_mode` | string, off | off / blacklist / whitelist |
 | 全局过滤规则列表（每行一条） | `filter_patterns` | text | `regex:` 前缀=正则，其余=关键词（不区分大小写） |
