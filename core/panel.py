@@ -639,6 +639,9 @@ def _panel_ui_load(self) -> dict:
     chat_side = str(data.get("chat_side") or "").strip().lower()
     if chat_side in ("left", "right"):
         out["chat_side"] = chat_side
+    merge_pools = data.get("records_merge_pools")
+    if isinstance(merge_pools, bool):
+        out["records_merge_pools"] = merge_pools
     return out
 
 
@@ -680,6 +683,8 @@ def _act_ui_prefs_update(self, body: dict) -> str:
         if side not in ("left", "right"):
             raise PanelActionError("消息气泡方向不合法")
         prefs["chat_side"] = side
+    if "records_merge_pools" in body:
+        prefs["records_merge_pools"] = bool(body.get("records_merge_pools"))
     if not prefs:
         raise PanelActionError("缺少面板偏好")
     _panel_ui_save(self, prefs)

@@ -75,6 +75,11 @@
               <svg class="records-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
               <input class="input" id="record-search" type="search" placeholder="搜索摘要 / 来源 / 目标 / 规则" aria-label="搜索转发记录" />
             </div>
+            <label class="setting-switch records-merge-option" title="把同一个汇总池里待发送的多条记录合并成一条大记录，在右侧一起查看整池内容">
+              <input type="checkbox" id="record-merge-pools" />
+              <span class="setting-switch-track" aria-hidden="true"></span>
+              <span class="setting-switch-text">按汇总池合并</span>
+            </label>
             <div class="records-list-wrap">
               <ul class="record-list" id="record-list"></ul>
               <div class="empty" id="record-empty" hidden>

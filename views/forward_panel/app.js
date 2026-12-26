@@ -77,6 +77,8 @@ const state = {
   mediaObservers: new Map(),
   recordSignature: "",
   recordActiveKey: null,
+  recordMergePools: false,
+  recordMergePoolsLoaded: false,
   mediaCache: new Map(),
   recordStatus: "all",
   recordKeyword: "",
@@ -165,6 +167,7 @@ const els = {
   recordEmpty: document.getElementById("record-empty"),
   recordDetail: document.getElementById("record-detail"),
   recordTotalCount: document.getElementById("record-total-count"),
+  recordMergePools: document.getElementById("record-merge-pools"),
   btnRuleAdd: document.getElementById("btn-rule-add"),
   ruleForm: document.getElementById("rule-form"),
   btnRuleCancel: document.getElementById("btn-rule-cancel"),
@@ -551,6 +554,13 @@ async function loadState(options = {}) {
       if (savedSide === "left" || savedSide === "right") state.chatSide = savedSide;
       state.chatSideLoaded = true;
       applyChatSide();
+    }
+    if (!state.recordMergePoolsLoaded) {
+      const savedMerge = data.ui && data.ui.records_merge_pools;
+      if (typeof savedMerge === "boolean") state.recordMergePools = savedMerge;
+      state.recordMergePoolsLoaded = true;
+      if (els.recordMergePools) els.recordMergePools.checked = state.recordMergePools;
+      state.recordSignature = "";
     }
     updateStatusPill();
     renderState();
@@ -1024,6 +1034,59 @@ function groupRecordsByMessage(rows) {
     .sort((a, b) => b.lastTs - a.lastTs);
 }
 
+function recordTypeBadges(keys) {
+  return (Array.isArray(keys) ? keys : []).map((key) => {
+    const label = ((state.contentCatalog || []).find((ct) => ct.key === key) || {}).label || key;
+    return `<span class="record-msg-type">${escapeHtml(label)}</span>`;
+  }).join("");
+}
+
+function groupRecordsForDisplay(rows) {
+  if (!state.recordMergePools) return groupRecordsByMessage(rows);
+  const poolMap = new Map();
+  const rest = [];
+  for (const rec of rows) {
+    if (rec.status !== "pooled" || rec.via !== "digest" || !rec.pool_key) {
+      rest.push(rec);
+      continue;
+    }
+    let group = poolMap.get(rec.pool_key);
+    if (!group) {
+      group = {
+        key: `pool:${rec.pool_key}`,
+        kind: "pool",
+        poolKey: rec.pool_key,
+        source: rec.source || "",
+        summary: rec.summary || "",
+        records: [],
+        rules: new Map(),
+        media: [],
+        mediaRecordId: null,
+        contentTypes: new Set(),
+        lastTs: 0,
+      };
+      poolMap.set(rec.pool_key, group);
+    }
+    if (!group.source && rec.source) group.source = rec.source;
+    if (!group.summary && rec.summary) group.summary = rec.summary;
+    if (rec.rule_label || rec.rule_name) group.rules.set(rec.rule_label || "", rec.rule_name || "");
+    if (!group.mediaRecordId && Array.isArray(rec.media) && rec.media.length) {
+      group.media = rec.media;
+      group.mediaRecordId = rec.id;
+    }
+    for (const key of rec.content_types || []) group.contentTypes.add(key);
+    if ((rec.ts || 0) > group.lastTs) group.lastTs = rec.ts || 0;
+    group.records.push(rec);
+  }
+  const catalogKeys = (state.contentCatalog || []).map((ct) => ct.key);
+  const poolGroups = Array.from(poolMap.values()).map((group) => ({
+    ...group,
+    contentTypes: catalogKeys.filter((key) => group.contentTypes.has(key)),
+  }));
+  return [...poolGroups, ...groupRecordsByMessage(rest)]
+    .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
+}
+
 function recordOutcomeRow(rec, showRule, showTarget = true) {
   const status = String(rec.status || "");
   const viaText = VIA_TEXT[rec.via] || rec.via || "—";
@@ -1095,6 +1158,27 @@ function recordRuleBadges(group) {
 function recordListItem(group, active) {
   const stats = recordGroupStats(group);
   const rules = recordRuleBadges(group);
+  if (group.kind === "pool") {
+    const target = (group.records.find((rec) => rec.target) || {}).target || "";
+    const targetName = umoDisplayName(target) || target || "未知目标";
+    const sourceCount = new Set(group.records.map((rec) => rec.source).filter(Boolean)).size;
+    return `
+      <li>
+        <button type="button" class="record-row tone-${stats.tone}${active ? " is-active" : ""}"
+          data-record-key="${escapeHtml(group.key)}" aria-pressed="${active ? "true" : "false"}"
+          title="${escapeHtml(`${formatTs(group.lastTs)} · 汇总池 ${group.records.length} 条消息 → ${targetName}`)}">
+          <span class="record-row-head">
+            <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
+            <span class="record-row-rules">${rules || '<span class="muted">未匹配规则</span>'}<span class="record-pool-chip">汇总池</span></span>
+          </span>
+          <span class="record-row-summary">整池待发 · ${group.records.length} 条消息</span>
+          <span class="record-row-meta">
+            <span>${escapeHtml(targetName)}</span>
+            <span>${escapeHtml(`${sourceCount} 个来源 · 待发 ${group.records.length}`)}</span>
+          </span>
+        </button>
+      </li>`;
+  }
   const sourceName = umoDisplayName(group.source) || "未知来源";
   return `
     <li>
@@ -1114,7 +1198,78 @@ function recordListItem(group, active) {
     </li>`;
 }
 
+function recordPoolDetailCard(group) {
+  const stats = recordGroupStats(group);
+  const rules = recordRuleBadges(group);
+  const sources = Array.from(new Set(group.records.map((rec) => rec.source).filter(Boolean)));
+  const targets = Array.from(new Set(group.records.map((rec) => rec.target).filter(Boolean)));
+  const items = group.records.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const itemsHtml = items.map((rec) => {
+    const typeBadges = recordTypeBadges(rec.content_types);
+    const mediaHtml = Array.isArray(rec.media) && rec.media.length
+      ? mediaItemsHtml(rec.media, { record: rec.id })
+      : "";
+    const sourceName = umoDisplayName(rec.source) || rec.source || "未知来源";
+    return `
+      <div class="record-pool-item">
+        <div class="record-pool-item-head">
+          <span class="record-time">${escapeHtml(formatTs(rec.ts))}</span>
+          <span class="record-pool-source">${escapeHtml(sourceName)}</span>
+          ${typeBadges ? `<span class="record-msg-types">${typeBadges}</span>` : ""}
+        </div>
+        <div class="record-msg-text">${escapeHtml(rec.summary || "（无摘要）")}</div>
+        ${mediaHtml}
+      </div>`;
+  }).join("");
+  return `
+    <article class="record-message msg-card records-detail-card tone-${stats.tone}">
+      <div class="record-detail-head">
+        <div class="record-detail-head-top">
+          <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
+          <span class="record-msg-rules">${rules || '<span class="muted">未匹配规则</span>'}</span>
+          <span class="record-pool-chip">汇总池</span>
+        </div>
+        <div class="record-detail-route">
+          <span class="record-route-side">
+            <span class="route-side-label">来源</span>
+            ${umoStack(sources)}
+          </span>
+          <span class="record-route-arrow" aria-hidden="true">→</span>
+          <span class="record-route-side">
+            <span class="route-side-label">目标</span>
+            ${umoStack(targets)}
+          </span>
+        </div>
+      </div>
+      <div class="record-msg-body record-pool-body">
+        <div class="record-pool-title">池内消息 · ${items.length} 条</div>
+        <div class="record-pool-list">${itemsHtml}</div>
+      </div>
+      <div class="record-msg-results">
+        <div class="record-results-head">
+          <span class="record-results-title">转发结果</span>
+          <span class="record-results-stat">${escapeHtml(stats.statParts.join(" · "))}</span>
+        </div>
+        <ul class="record-outcomes">
+          <li class="record-outcome pooled">
+            ${statusIcon("pooled")}
+            <div class="record-outcome-main">
+              <div class="record-outcome-head">
+                ${statusBadge("pooled")}
+                <span class="tag">定时汇总</span>
+                <span class="record-detail">等待定时汇总 · 池内 ${items.length} 条消息</span>
+                <span class="spacer"></span>
+                <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </article>`;
+}
+
 function recordDetailCard(group) {
+  if (group.kind === "pool") return recordPoolDetailCard(group);
   const stats = recordGroupStats(group);
   const rules = recordRuleBadges(group);
   const multiRules = group.rules.size > 1;
@@ -1207,12 +1362,12 @@ function renderRecords() {
   const rows = state.records;
   setCount(els.tabRecordsCount, rows.length);
   if (els.recordTotalCount) els.recordTotalCount.textContent = rows.length ? `${rows.length} 条` : "";
-  const groups = groupRecordsByMessage(rows);
+  const groups = groupRecordsForDisplay(rows);
   const keys = groups.map((group) => group.key);
   if (!state.recordActiveKey || !keys.includes(state.recordActiveKey)) {
     state.recordActiveKey = keys.length ? keys[0] : null;
   }
-  const signature = `${JSON.stringify(rows)}|${state.recordActiveKey}`;
+  const signature = `${JSON.stringify(rows)}|${state.recordActiveKey}|${state.recordMergePools ? "merge" : "all"}`;
   if (signature === state.recordSignature) return; // 数据没变就不重建 DOM，避免媒体每 4 秒闪一下
   state.recordSignature = signature;
   els.recordEmpty.hidden = rows.length > 0;
@@ -3348,6 +3503,17 @@ function bindEvents() {
     updateRecordsClearLabel();
     updateRecordsEmptyText();
     loadRecords();
+  });
+
+  els.recordMergePools.addEventListener("change", () => {
+    state.recordMergePools = els.recordMergePools.checked;
+    state.recordActiveKey = null;
+    state.recordSignature = "";
+    renderRecords();
+    apiPost("panel/action", {
+      action: "ui_prefs_update",
+      records_merge_pools: state.recordMergePools,
+    }).catch(() => {});
   });
 
   els.recordSearch.addEventListener("input", () => {

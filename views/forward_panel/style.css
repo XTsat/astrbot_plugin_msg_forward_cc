@@ -1296,6 +1296,16 @@ input[type="checkbox"] {
   padding-left: 32px;
 }
 
+.records-merge-option {
+  margin: 0;
+  padding: 0 4px;
+}
+
+.records-merge-option .setting-switch-text {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+
 .records-list-wrap {
   flex: 1 1 auto;
   min-height: 0;
@@ -1385,6 +1395,19 @@ input[type="checkbox"] {
   font-size: var(--fs-xs);
 }
 
+.record-pool-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .record-row-summary {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1446,6 +1469,51 @@ input[type="checkbox"] {
 .records-detail-empty b {
   color: var(--text);
   font-size: var(--fs);
+}
+
+.record-pool-body {
+  gap: 10px;
+}
+
+.record-pool-title {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.record-pool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.record-pool-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  min-width: 0;
+}
+
+.record-pool-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.record-pool-source {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.record-pool-item-head .record-msg-types {
+  margin-left: auto;
 }
 
 .item {
