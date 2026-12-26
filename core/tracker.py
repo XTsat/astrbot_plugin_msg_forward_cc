@@ -235,39 +235,68 @@ def _preview_node_text(components) -> str:
 
 
 def _chain_forward_preview(chain) -> dict | None:
-    """提取聊天记录内部节点（发送者 + 文本摘要），供转发记录详情展开查看。"""
+    """提取聊天记录内部节点（发送者 + 文本摘要 + 媒体下标），供转发记录详情展开查看。
+
+    每个节点里的 `media` 指向同一条转发记录 `media` 列表的下标；下标顺序与
+    `_chain_media(chain)` 的遍历顺序一致，前端据此把媒体挂回各自消息下面。"""
     nodes: list[dict] = []
     truncated = False
+    media_index = 0
+    media_limit = 8
 
-    def add_nodes(items) -> None:
+    def consume_media(comp) -> dict | None:
+        nonlocal media_index
+        if media_index >= media_limit:
+            return None
+        desc = _media_descriptor(comp)
+        if not desc:
+            return None
+        entry = {"index": media_index, "kind": str(desc.get("kind") or "file")}
+        media_index += 1
+        return entry
+
+    def add_node(node: Node) -> dict | None:
         nonlocal truncated
-        for node in items or ():
-            if not isinstance(node, Node):
-                continue
-            if len(nodes) >= _TRACK_FORWARD_PREVIEW_NODES:
-                truncated = True
-                return
-            name = str(getattr(node, "name", "") or "").strip()
-            if not name:
-                name = str(getattr(node, "uin", "") or "").strip() or "未知发送者"
-            nodes.append({
-                "name": name[:60],
-                "text": _preview_node_text(getattr(node, "content", None)),
-            })
+        if len(nodes) >= _TRACK_FORWARD_PREVIEW_NODES:
+            truncated = True
+            return None
+        name = str(getattr(node, "name", "") or "").strip()
+        if not name:
+            name = str(getattr(node, "uin", "") or "").strip() or "未知发送者"
+        entry = {
+            "name": name[:60],
+            "text": _preview_node_text(getattr(node, "content", None)),
+            "media": [],
+        }
+        nodes.append(entry)
+        return entry
 
-    def visit(components) -> None:
+    def walk(components, owner: dict | None) -> None:
         nonlocal truncated
         for comp in components or ():
-            if truncated:
-                return
             if isinstance(comp, Nodes):
-                add_nodes(getattr(comp, "nodes", None))
-            elif isinstance(comp, Node):
-                add_nodes([comp])
-            elif isinstance(comp, (list, tuple)):
-                visit(comp)
+                children = getattr(comp, "nodes", None)
+                if isinstance(children, list):
+                    walk(children, owner)
+                content = getattr(comp, "content", None)
+                if isinstance(content, list):
+                    walk(content, owner)
+                continue
+            if isinstance(comp, Node):
+                entry = add_node(comp)
+                content = getattr(comp, "content", None)
+                if isinstance(content, list):
+                    walk(content, entry if entry is not None else owner)
+                continue
+            media = consume_media(comp)
+            if media is not None and owner is not None:
+                owner["media"].append(media)
+            for attr in ("nodes", "content"):
+                children = getattr(comp, attr, None)
+                if isinstance(children, list):
+                    walk(children, owner)
 
-    visit(chain)
+    walk(chain, None)
     if not nodes:
         return None
     return {"nodes": nodes, "truncated": truncated}

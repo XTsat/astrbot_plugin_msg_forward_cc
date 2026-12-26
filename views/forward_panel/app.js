@@ -1041,14 +1041,23 @@ function recordTypeBadges(keys) {
   }).join("");
 }
 
-function recordChatPreviewHtml(preview) {
+function recordChatPreviewHtml(preview, recordId) {
   const nodes = preview && Array.isArray(preview.nodes) ? preview.nodes : [];
   if (nodes.length === 0) return "";
-  const nodeHtml = nodes.map((node) => `
+  const nodeHtml = nodes.map((node) => {
+    const mediaList = Array.isArray(node.media) ? node.media : [];
+    const mediaHtml = mediaList.length && recordId
+      ? `<div class="record-media record-chat-media">${mediaList.map((item) => mediaItemHtml({ record: recordId }, item)).join("")}</div>`
+      : "";
+    return `
     <div class="record-chat-node">
       <span class="record-chat-sender">${escapeHtml(node.name || "未知发送者")}</span>
-      <span class="record-chat-text">${escapeHtml(node.text || "（无内容）")}</span>
-    </div>`).join("");
+      <div class="record-chat-content">
+        <span class="record-chat-text">${escapeHtml(node.text || "（无内容）")}</span>
+        ${mediaHtml}
+      </div>
+    </div>`;
+  }).join("");
   return `
     <div class="record-chat-preview">
       <div class="record-chat-preview-head">
@@ -1060,11 +1069,22 @@ function recordChatPreviewHtml(preview) {
 }
 
 function recordChatPreviewFields(rec) {
-  const previewHtml = recordChatPreviewHtml(rec && rec.forward_preview);
+  const previewHtml = recordChatPreviewHtml(rec && rec.forward_preview, rec && rec.id);
   const summary = String((rec && rec.summary) || "（无摘要）");
   const onlyChatSummary = Boolean(previewHtml)
     && /^(?:聊天记录[：:]\s*)?\[?聊天记录\]?$/.test(summary.trim());
   return { previewHtml, summary, onlyChatSummary };
+}
+
+function recordChatPreviewMediaIndices(preview) {
+  const indices = new Set();
+  for (const node of (preview && preview.nodes) || []) {
+    for (const item of (node && node.media) || []) {
+      const index = Number(item && item.index);
+      if (Number.isInteger(index)) indices.add(index);
+    }
+  }
+  return indices;
 }
 
 function groupRecordsForDisplay(rows) {
@@ -1299,11 +1319,14 @@ function recordPoolDetailCard(group) {
       || (outcomeStatus === "sent" ? `随定时汇总记录发出（本批 ${items.length} 条）` : "合并记录发送失败"));
   const itemsHtml = items.map((rec) => {
     const typeBadges = recordTypeBadges(rec.content_types);
-    const mediaHtml = Array.isArray(rec.media) && rec.media.length
-      ? mediaItemsHtml(rec.media, { record: rec.id })
+    const chatFields = recordChatPreviewFields(rec);
+    const previewMedia = recordChatPreviewMediaIndices(rec.forward_preview);
+    const visibleMedia = (Array.isArray(rec.media) ? rec.media : [])
+      .filter((item) => !previewMedia.has(Number(item && item.index)));
+    const mediaHtml = visibleMedia.length
+      ? mediaItemsHtml(visibleMedia, { record: rec.id })
       : "";
     const sourceName = umoDisplayName(rec.source) || rec.source || "未知来源";
-    const chatFields = recordChatPreviewFields(rec);
     return `
       <div class="record-pool-item">
         <div class="record-pool-item-head">
@@ -1373,14 +1396,22 @@ function recordDetailCard(group) {
       const label = ((state.contentCatalog || []).find((ct) => ct.key === key) || {}).label || key;
       return `<span class="record-msg-type">${escapeHtml(label)}</span>`;
     }).join("");
-  const mediaHtml = group.mediaRecordId && group.media.length
-    ? mediaItemsHtml(group.media, { record: group.mediaRecordId })
-    : "";
   const targets = Array.from(new Set(group.records.map((rec) => rec.target).filter(Boolean)));
   const showOutcomeTarget = targets.length > 1;
-  const chatPreview = (group.records.find((rec) => rec && rec.forward_preview
-    && Array.isArray(rec.forward_preview.nodes) && rec.forward_preview.nodes.length) || {}).forward_preview || null;
-  const chatFields = recordChatPreviewFields({ summary: group.summary, forward_preview: chatPreview });
+  const previewRecord = group.records.find((rec) => rec && rec.forward_preview
+    && Array.isArray(rec.forward_preview.nodes) && rec.forward_preview.nodes.length) || null;
+  const chatFields = recordChatPreviewFields({
+    id: previewRecord ? previewRecord.id : null,
+    summary: group.summary,
+    forward_preview: previewRecord ? previewRecord.forward_preview : null,
+  });
+  const previewMedia = recordChatPreviewMediaIndices(previewRecord && previewRecord.forward_preview);
+  const visibleGroupMedia = previewRecord && group.mediaRecordId === previewRecord.id
+    ? (group.media || []).filter((item) => !previewMedia.has(Number(item && item.index)))
+    : (group.media || []);
+  const visibleMediaHtml = group.mediaRecordId && visibleGroupMedia.length
+    ? mediaItemsHtml(visibleGroupMedia, { record: group.mediaRecordId })
+    : "";
   return `
     <article class="record-message msg-card records-detail-card tone-${stats.tone}">
       <div class="record-detail-head">
@@ -1404,7 +1435,7 @@ function recordDetailCard(group) {
         ${typeBadges ? `<div class="record-msg-types record-detail-types">${typeBadges}</div>` : ""}
         ${chatFields.onlyChatSummary ? "" : `<div class="record-msg-text">${escapeHtml(chatFields.summary)}</div>`}
         ${chatFields.previewHtml}
-        ${mediaHtml}
+        ${visibleMediaHtml}
       </div>
       <div class="record-msg-results">
         <div class="record-results-head">
