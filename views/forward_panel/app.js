@@ -45,6 +45,8 @@ const state = {
   defaultCooldown: 0,
   settingsData: null,
   settingsActiveGroup: 0,
+  queueAdvancedOpen: false,
+  digestAdvancedOpen: false,
   recordLayout: "masonry",
   recordCompact: false,
   recordLayoutLoaded: false,
@@ -568,7 +570,7 @@ function inlineSettingCard(field) {
     </div>`;
 }
 
-function inlineSettingsHtml(fields, fallbackCards, title) {
+function inlineSettingsHtml(fields, fallbackCards, title, toggleKey = "", expanded = false) {
   const list = Array.isArray(fields) ? fields : [];
   if (list.length === 0) return fallbackCards.map(statCard).join("");
   // 同类控件排在一起：开关 → 下拉 → 数字 → 文本，同类型内保持设置页的原顺序。
@@ -592,14 +594,27 @@ function inlineSettingsHtml(fields, fallbackCards, title) {
     return `<div class="config-grid" style="--config-cols:${cols}">${items.map(inlineSettingCard).join("")}</div>`;
   };
   const safeTitle = escapeHtml(title || "设置");
+  const toggleHtml = numbers.length === 0 || !toggleKey
+    ? ""
+    : `<button class="config-toggle" type="button" data-config-toggle="${escapeHtml(toggleKey)}"
+        aria-expanded="${expanded ? "true" : "false"}"
+        title="${expanded ? "收起数值设置" : "展开数值设置"}">
+        <span>${expanded ? "收起" : "更多设置"}</span>
+        <span class="config-toggle-count">${numbers.length}</span>
+        <svg class="config-toggle-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none"
+          stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>`;
   return `
     <section class="config-panel" aria-label="${safeTitle}">
       <div class="config-panel-head">
-        <span class="config-panel-title">${safeTitle}</span>
-        <span class="hint config-panel-tip">点配置项即可修改</span>
+        <div class="config-panel-heading">
+          <span class="config-panel-title">${safeTitle}</span>
+          <span class="hint config-panel-tip">点配置项即可修改</span>
+        </div>
+        ${toggleHtml}
       </div>
       ${gridHtml(choices)}
-      ${gridHtml(numbers)}
+      ${expanded ? gridHtml(numbers) : ""}
     </section>`;
 }
 
@@ -622,6 +637,18 @@ function bindInlineSettings(root, getFields) {
   // 平时只显示值；点一下卡片才展开控件。开关与下拉选完立刻保存，
   // 数字与文本框失焦 / 回车保存，Esc 取消
   if (!root) return;
+  root.addEventListener("click", (event) => {
+    const toggle = event.target.closest ? event.target.closest("[data-config-toggle]") : null;
+    if (!toggle) return;
+    const key = toggle.dataset.configToggle;
+    if (key === "queue") {
+      state.queueAdvancedOpen = !state.queueAdvancedOpen;
+      renderQueue();
+    } else if (key === "digest") {
+      state.digestAdvancedOpen = !state.digestAdvancedOpen;
+      renderDigest();
+    }
+  });
   const cardOf = (event) => (event.target.closest ? event.target.closest("[data-inline-edit]") : null);
   const enterEdit = (card) => {
     if (!card || card.classList.contains("is-editing")) return;
@@ -1313,7 +1340,7 @@ function renderQueue() {
     },
   ];
   if (!inlineEditingActive(els.queueStatus)) {
-    els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [], "队列设置")
+    els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [], "队列设置", "queue", state.queueAdvancedOpen)
       + `<div class="status-strip">${statusCards.map(statCard).join("")}</div>`;
   }
   els.btnQueueFlush.disabled = queue.pending === 0;
@@ -1378,7 +1405,7 @@ function renderDigest() {
     },
   ];
   if (!inlineEditingActive(els.digestStatus)) {
-    els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [], "汇总设置")
+    els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [], "汇总设置", "digest", state.digestAdvancedOpen)
       + `<div class="status-strip">${statusCards.map(statCard).join("")}</div>`;
   }
   els.btnDigestFlush.disabled = digest.pending === 0;

@@ -601,6 +601,13 @@ input[type="checkbox"] {
   background: linear-gradient(180deg, var(--panel-2), var(--panel));
 }
 
+.config-panel-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
 .config-panel-title {
   font-size: var(--fs);
   font-weight: 650;
@@ -610,6 +617,60 @@ input[type="checkbox"] {
 .config-panel-tip {
   font-size: var(--fs-xs);
   white-space: nowrap;
+}
+
+.config-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.config-toggle:hover {
+  background: var(--panel-2);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.config-toggle[aria-expanded="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-line);
+  color: var(--accent);
+}
+
+.config-toggle-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.config-toggle[aria-expanded="true"] .config-toggle-count {
+  background: var(--panel);
+}
+
+.config-toggle-chevron {
+  display: block;
+  transition: transform 0.15s ease;
+}
+
+.config-toggle[aria-expanded="true"] .config-toggle-chevron {
+  transform: rotate(180deg);
 }
 
 .config-grid {
