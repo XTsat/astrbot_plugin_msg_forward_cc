@@ -568,7 +568,7 @@ function inlineSettingCard(field) {
     </div>`;
 }
 
-function inlineSettingsHtml(fields, fallbackCards) {
+function inlineSettingsHtml(fields, fallbackCards, title) {
   const list = Array.isArray(fields) ? fields : [];
   if (list.length === 0) return fallbackCards.map(statCard).join("");
   // 同类控件排在一起：开关 → 下拉 → 数字 → 文本，同类型内保持设置页的原顺序。
@@ -583,17 +583,24 @@ function inlineSettingsHtml(fields, fallbackCards) {
       return diff !== 0 ? diff : a.index - b.index;
     })
     .map((item) => item.field);
-  return ordered.map(inlineSettingCard).join("");
-}
-
-function applyCardsColumns(container) {
-  // 卡片数不固定（队列页 8 张配置 + 2 张状态 = 10 张），按数量算列数让两排均衡：
-  // 6 张以内排一行，更多就平分两排（10 张 → 5 + 5），避免一行挤 8 张、另一行只剩 2 张
-  if (!container) return;
-  const count = container.children.length;
-  if (count === 0) return;
-  const cols = count <= 6 ? count : Math.ceil(count / 2);
-  container.style.setProperty("--cards-cols", String(cols));
+  // 开关 / 下拉是策略选择，数字是数值调节：分两组放进同一个设置面板，组内用细线分格
+  const choices = ordered.filter((field) => field.type === "bool" || field.type === "select");
+  const numbers = ordered.filter((field) => field.type !== "bool" && field.type !== "select");
+  const gridHtml = (items) => {
+    if (items.length === 0) return "";
+    const cols = Math.min(items.length, 4);
+    return `<div class="config-grid" style="--config-cols:${cols}">${items.map(inlineSettingCard).join("")}</div>`;
+  };
+  const safeTitle = escapeHtml(title || "设置");
+  return `
+    <section class="config-panel" aria-label="${safeTitle}">
+      <div class="config-panel-head">
+        <span class="config-panel-title">${safeTitle}</span>
+        <span class="hint config-panel-tip">点配置项即可修改</span>
+      </div>
+      ${gridHtml(choices)}
+      ${gridHtml(numbers)}
+    </section>`;
 }
 
 function collectInlineValues(root, fields) {
@@ -1306,9 +1313,8 @@ function renderQueue() {
     },
   ];
   if (!inlineEditingActive(els.queueStatus)) {
-    els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [])
-      + statusCards.map(statCard).join("");
-    applyCardsColumns(els.queueStatus);
+    els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [], "队列设置")
+      + `<div class="status-strip">${statusCards.map(statCard).join("")}</div>`;
   }
   els.btnQueueFlush.disabled = queue.pending === 0;
   els.btnQueueClear.disabled = queue.pending === 0;
@@ -1372,9 +1378,8 @@ function renderDigest() {
     },
   ];
   if (!inlineEditingActive(els.digestStatus)) {
-    els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [])
-      + statusCards.map(statCard).join("");
-    applyCardsColumns(els.digestStatus);
+    els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [], "汇总设置")
+      + `<div class="status-strip">${statusCards.map(statCard).join("")}</div>`;
   }
   els.btnDigestFlush.disabled = digest.pending === 0;
   els.btnDigestClear.disabled = digest.pending === 0;

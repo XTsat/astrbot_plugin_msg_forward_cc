@@ -491,47 +491,249 @@ input[type="checkbox"] {
   background: var(--bad-soft);
 }
 
-/* 概览统计（固定 5 张，grid 的 auto-fit 会摊满一行） */
+/* 概览指标条：一条整体面板，指标之间用细线分隔 */
 .stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
-  gap: var(--sp-3);
-}
-
-/* 队列 / 汇总概览：卡片数不固定，由 JS 算好列数写进 --cards-cols，
- * 让两排的卡片数量均衡（队列页 10 张 → 5 + 5，汇总页 6 张 → 6） */
-.cards {
-  display: grid;
-  grid-template-columns: repeat(var(--cards-cols, 5), minmax(0, 1fr));
-  grid-auto-rows: 1fr;
-  gap: var(--sp-3);
-}
-
-/* 卡片内部统一成「标签 + 一行控件」：标签行高、控件高度都一样，两排卡片才齐平 */
-.cards > .stat {
-  gap: var(--sp-2);
-}
-
-.cards > .stat .stat-label {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: 0 1px 2px var(--shadow);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 1.4;
 }
 
-.cards .stat-value {
+.stats > .stat {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--panel);
+  padding: 14px 18px;
+  gap: 2px;
+  transition: background 0.12s ease;
+}
+
+.stats > .stat::before {
+  display: none;
+}
+
+.stats > .stat .stat-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+}
+
+.stats > .stat .stat-label::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-strong);
+}
+
+.stats > .stat.ok .stat-label::before {
+  background: var(--ok);
+}
+
+.stats > .stat.warn .stat-label::before {
+  background: var(--warn);
+}
+
+.stats > .stat.bad .stat-label::before {
+  background: var(--bad);
+}
+
+.stats > .stat.info .stat-label::before {
+  background: var(--accent);
+}
+
+.stats > .stat .stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.stats > .stat.info .stat-value {
+  color: var(--accent);
+}
+
+.stats > .stat-clickable:hover {
+  background: var(--panel-2);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+.stats > .stat-clickable:active {
+  box-shadow: none;
+  transform: none;
+}
+
+.stats > .stat-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* 队列 / 汇总页顶部：设置面板 + 运行状态 */
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.config-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  box-shadow: 0 1px 2px var(--shadow);
+  overflow: hidden;
+}
+
+.config-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px 16px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+}
+
+.config-panel-title {
+  font-size: var(--fs);
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.config-panel-tip {
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--config-cols, 4), minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-top: 1px solid var(--line);
+}
+
+.config-grid > .stat {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--panel);
+  padding: 10px 16px;
+  gap: 6px;
+  overflow: visible;
+}
+
+.config-grid > .stat::before {
+  display: none;
+}
+
+.config-grid .stat-label {
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.config-grid .stat-editable-value {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.config-grid .stat-editable-value:hover {
+  background: var(--panel-2);
+}
+
+.config-grid .stat-editable-value:hover .stat-value {
+  color: var(--accent);
+}
+
+.config-grid .stat-editable-value .stat-value {
   min-height: 22px;
   display: flex;
   align-items: center;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text);
 }
 
-.cards .stat-switch {
-  min-height: 22px;
+.config-grid .stat-switch {
+  min-height: 24px;
+  gap: var(--sp-2);
 }
 
-/* 点开编辑时输入框别把卡片撑高一截 */
-.cards .stat-input {
-  min-height: 22px;
+.config-grid .stat-input {
+  min-height: 26px;
+}
+
+.status-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--sp-3);
+}
+
+.status-strip > .stat {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: 10px 16px;
+  box-shadow: none;
+  background: var(--tile-bg, var(--panel));
+  border-color: var(--tile-line, var(--line));
+  overflow: visible;
+}
+
+.status-strip > .stat::before {
+  display: none;
+}
+
+.status-strip > .stat.ok {
+  --tile-bg: var(--ok-soft);
+  --tile-line: var(--ok-line);
+}
+
+.status-strip > .stat.warn {
+  --tile-bg: var(--warn-soft);
+  --tile-line: var(--warn-line);
+}
+
+.status-strip > .stat.bad {
+  --tile-bg: var(--bad-soft);
+  --tile-line: var(--bad-line);
+}
+
+.status-strip > .stat.info {
+  --tile-bg: var(--accent-soft);
+  --tile-line: var(--accent-soft-line);
+}
+
+.status-strip > .stat .stat-value {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.status-strip > .stat-clickable:hover {
+  background: var(--tile-bg, var(--panel));
+  border-color: var(--tile-line, var(--line-strong));
+  box-shadow: 0 4px 14px var(--shadow);
+  transform: none;
+}
+
+.status-strip > .stat-clickable:active {
+  box-shadow: none;
+  transform: none;
+}
+
+.status-strip > .stat-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .stat {
@@ -2483,8 +2685,8 @@ body[data-panel-mode="simple"] .advanced-only {
     grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   }
 
-  .cards {
-    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  .config-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .brand {
@@ -2521,5 +2723,13 @@ body[data-panel-mode="simple"] .advanced-only {
 
   .tabs button {
     padding: 0 var(--sp-2);
+  }
+
+  .config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .config-panel-tip {
+    display: none;
   }
 }
