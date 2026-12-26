@@ -22,7 +22,8 @@
 
 ## 切 tab 与滚动条
 
-- **切 tab 不得横向跳动**：滚动条占宽度，有无滚动条的页面内容区宽度不同，切换就跳。所有 tab 共用**同一个**滚动容器（内容撑满、别各自滚动），容器上写 `scrollbar-gutter: stable`，要左右对称用 `stable both-edges`；它只对滚动容器生效，`overflow: visible / clip` 上无效。macOS 覆盖式滚动条宽度为 0，**本机看不出跳动不等于已修**；旧 Safari 不支持时退回 `overflow-y: scroll` 常显。
+- **整页固定一屏、滚动在卡片内部**：`html / body` 与 `.app-shell` 固定 100vh 且 `overflow: hidden`，页面本身不滚动；`.page` 是 flex 列，当前 tab 的 `.pane` 占满剩余高度（`flex: 1 1 auto; min-height: 0`），由各自的卡片 / 列表容器内部滚动（记录中心左侧列表与右侧详情、队列 / 汇总的联系人与对话列表、全局设置的分组、节点图画布等），卡片铺满到页面底部。
+- **切 tab 不得横向跳动**：内部滚动容器宽度由父容器固定，切换 tab 不改变页面宽度，页面级滚动条不再出现；支持 `scrollbar-gutter` 时滚动容器可写 `stable` 防止内容出现滚动条时重排，旧 Safari 不支持时退回 `overflow-y: scroll` 常显。
 
 ## 标题与文案
 

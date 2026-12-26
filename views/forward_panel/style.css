@@ -87,17 +87,18 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  height: 100%;
   min-height: 100%;
   scrollbar-gutter: stable;
 }
 
 body {
   margin: 0;
-  min-height: 100vh;
+  height: 100vh;
   background: var(--bg);
   color: var(--text);
   font: var(--fs) / 1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  overflow-x: hidden;
+  overflow: hidden;
 }
 
 button,
@@ -241,14 +242,14 @@ input[type="checkbox"] {
 .app-shell {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
 }
 
 .sidebar {
-  position: sticky;
-  top: 0;
-  align-self: start;
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-5);
@@ -406,7 +407,9 @@ input[type="checkbox"] {
 
 .page {
   min-width: 0;
-  min-height: 100vh;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   padding: 24px;
   display: flex;
   flex-direction: column;
@@ -500,6 +503,7 @@ input[type="checkbox"] {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 1px;
+  flex: 0 0 auto;
   background: var(--line);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -586,6 +590,7 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+  flex: 0 0 auto;
 }
 
 .config-panel {
@@ -1030,6 +1035,8 @@ input[type="checkbox"] {
   flex-direction: column;
   gap: var(--sp-4);
   min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .section-title {
@@ -1047,6 +1054,7 @@ input[type="checkbox"] {
   gap: var(--sp-3);
   margin: var(--sp-1) 0 calc(var(--sp-3) * -1);
   min-width: 0;
+  flex: 0 0 auto;
 }
 
 .section-bar .section-title {
@@ -1089,6 +1097,7 @@ input[type="checkbox"] {
   flex-wrap: wrap;
   gap: var(--sp-3);
   min-width: 0;
+  flex: 0 0 auto;
 }
 
 .chips {
@@ -1155,6 +1164,7 @@ input[type="checkbox"] {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  flex: 0 0 auto;
   padding: 34px var(--sp-4);
   border: 1px dashed var(--line-strong);
   border-radius: var(--r-lg);
@@ -1194,25 +1204,31 @@ input[type="checkbox"] {
 
 #queue-entries,
 #digest-pools {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 /* 转发记录：左侧时间列表 + 右侧选中记录详情 */
 .records-shell {
   display: grid;
   grid-template-columns: 380px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  align-items: start;
-  min-height: 520px;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
 }
 
 .records-side {
-  position: sticky;
-  top: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: calc(100vh - 32px);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -1391,9 +1407,15 @@ input[type="checkbox"] {
 
 .records-detail {
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
-.records-detail-card {
+.records-detail .records-detail-card {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   margin: 0;
 }
 
@@ -1403,7 +1425,8 @@ input[type="checkbox"] {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 320px;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 32px 16px;
   border: 1px dashed var(--line-strong);
   border-radius: var(--r-lg);
@@ -1542,7 +1565,9 @@ input[type="checkbox"] {
 .chat-shell {
   display: grid;
   grid-template-columns: 256px minmax(0, 1fr);
-  min-height: 420px;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--panel);
@@ -1554,6 +1579,7 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   border-right: 1px solid var(--line);
   background: var(--panel);
 }
@@ -1591,8 +1617,10 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 1 1 auto;
   overflow-y: auto;
   min-width: 0;
+  min-height: 0;
 }
 
 .chat-contact {
@@ -1677,6 +1705,8 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: var(--panel);
 }
 
@@ -1763,6 +1793,9 @@ input[type="checkbox"] {
 }
 
 .chat-conversation .chat-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   margin: 12px 14px 0;
   padding: 12px;
   border-radius: 12px;
@@ -1781,6 +1814,11 @@ input[type="checkbox"] {
 }
 
 .chat-conv-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   margin: 12px 14px 0;
   padding: 22px 12px;
   border-radius: 12px;
@@ -2857,6 +2895,7 @@ body[data-chat-side="right"] .chat-bubble {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+  flex: 0 0 auto;
 }
 
 .rule-form .form-grid {
@@ -2938,7 +2977,7 @@ body[data-chat-side="right"] .chat-bubble {
 #panel-graph .graph-canvas {
   flex: 1 1 auto;
   height: auto;
-  min-height: clamp(480px, 68vh, 820px);
+  min-height: 0;
 }
 
 .graph-canvas {
@@ -3347,7 +3386,9 @@ body[data-panel-mode="simple"] .advanced-only {
 .settings-layout {
   display: flex;
   gap: var(--sp-4);
-  align-items: flex-start;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .settings-tabs {
@@ -3360,8 +3401,8 @@ body[data-panel-mode="simple"] .advanced-only {
   border-radius: var(--r-lg);
   background: var(--panel);
   box-shadow: 0 1px 2px var(--shadow);
-  position: sticky;
-  top: var(--sp-4);
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .settings-tab {
@@ -3391,6 +3432,9 @@ body[data-panel-mode="simple"] .advanced-only {
 .settings-groups {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
@@ -3448,6 +3492,7 @@ body[data-panel-mode="simple"] .advanced-only {
 @media (max-width: 960px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .sidebar {
@@ -3490,12 +3535,14 @@ body[data-panel-mode="simple"] .advanced-only {
 
   .page {
     min-height: 0;
+    height: 100%;
     padding: 16px;
     gap: 16px;
   }
 
   .chat-shell {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .chat-contacts {
@@ -3505,7 +3552,9 @@ body[data-panel-mode="simple"] .advanced-only {
 
   .chat-contact-list {
     flex-direction: row;
+    flex: 0 0 auto;
     overflow-x: auto;
+    overflow-y: hidden;
     padding: 8px;
   }
 
@@ -3517,15 +3566,7 @@ body[data-panel-mode="simple"] .advanced-only {
 
   .records-shell {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .records-side {
-    position: static;
-    max-height: none;
-  }
-
-  .records-list-wrap {
-    max-height: 380px;
+    grid-template-rows: minmax(0, 240px) minmax(0, 1fr);
   }
 }
 
@@ -3538,18 +3579,20 @@ body[data-panel-mode="simple"] .advanced-only {
 @media (max-width: 760px) {
   .settings-layout {
     flex-direction: column;
+    min-height: 0;
   }
 
   .settings-tabs {
-    position: static;
-    flex: 1 1 auto;
+    flex: 0 0 auto;
     width: 100%;
     flex-direction: row;
     flex-wrap: wrap;
+    overflow: visible;
   }
 
   .settings-groups {
     width: 100%;
+    flex: 1 1 auto;
   }
 }
 
