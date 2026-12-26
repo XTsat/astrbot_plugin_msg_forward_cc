@@ -357,18 +357,32 @@
       </section>
       <!-- ==================== 全局设置 ==================== -->
       <section class="pane" data-tab="settings" id="panel-settings" hidden>
-        <div class="toolbar">
-          <span class="spacer"></span>
-          <button class="primary" id="btn-settings-save" type="button">保存设置</button>
-        </div>
         <div class="settings-layout">
-          <nav class="settings-tabs" id="settings-tabs" aria-label="全局设置大类"></nav>
-          <div class="settings-groups" id="settings-groups"></div>
-        </div>
-        <div class="empty" id="settings-empty" hidden>
-          <div class="empty-icon" aria-hidden="true">⚙</div>
-          <b>暂无全局设置</b>
-          <span>刷新页面或查看插件日志</span>
+          <aside class="settings-side">
+            <div class="settings-side-head">
+              <span class="settings-side-title">设置分类</span>
+              <span class="settings-side-count" id="settings-total-count"></span>
+            </div>
+            <nav class="settings-tabs" id="settings-tabs" aria-label="全局设置大类"></nav>
+          </aside>
+          <div class="settings-main">
+            <header class="settings-head">
+              <div class="settings-head-text">
+                <h2 class="settings-title">全局设置</h2>
+                <p class="hint settings-desc">对所有规则生效；单条规则的差异可在节点图中单独覆盖。</p>
+              </div>
+              <div class="settings-head-actions">
+                <span class="settings-unsaved" id="settings-unsaved" hidden>有未保存的修改</span>
+                <button class="primary" id="btn-settings-save" type="button">保存设置</button>
+              </div>
+            </header>
+            <div class="settings-groups" id="settings-groups"></div>
+            <div class="empty" id="settings-empty" hidden>
+              <div class="empty-icon" aria-hidden="true">⚙</div>
+              <b>暂无全局设置</b>
+              <span>刷新页面或查看插件日志</span>
+            </div>
+          </div>
         </div>
       </section>
       </main>

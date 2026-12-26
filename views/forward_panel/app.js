@@ -48,6 +48,10 @@ const state = {
   defaultCooldown: 0,
   settingsData: null,
   settingsActiveGroup: 0,
+  settingsDirty: false,
+  settingsSpyFrame: null,
+  settingsSpyLocked: false,
+  settingsSpyTimer: null,
   queueAdvancedOpen: false,
   digestAdvancedOpen: false,
   chatSide: "left",
@@ -175,6 +179,8 @@ const els = {
   digestEmpty: document.getElementById("digest-empty"),
   settingsTabs: document.getElementById("settings-tabs"),
   settingsGroups: document.getElementById("settings-groups"),
+  settingsTotalCount: document.getElementById("settings-total-count"),
+  settingsUnsaved: document.getElementById("settings-unsaved"),
   settingsEmpty: document.getElementById("settings-empty"),
   btnSettingsSave: document.getElementById("btn-settings-save"),
   toast: document.getElementById("toast"),
@@ -2723,25 +2729,28 @@ async function openVideoMedia(el) {
 function settingsFieldHtml(field) {
   const key = escapeHtml(field.key);
   const label = escapeHtml(field.label || field.key);
-  const hint = "";
-  const hintAttr = field.hint ? ` title="${escapeHtml(field.hint)}"` : "";
   const wide = field.wide ? " wide" : "";
+  const hint = field.hint ? `<span class="setting-hint">${escapeHtml(field.hint)}</span>` : "";
   if (field.type === "bool") {
     return `
-      <label class="setting-item setting-check${wide}"${hintAttr}>
-        <span class="setting-checkline">
-          <input type="checkbox" data-setting-key="${key}"${field.value ? " checked" : ""} />
+      <div class="setting-item setting-toggle${wide}">
+        <div class="setting-toggle-row">
           <span class="field-label">${label}</span>
-        </span>
-        
-      </label>`;
+          <label class="setting-switch">
+            <input type="checkbox" data-setting-key="${key}"${field.value ? " checked" : ""} />
+            <span class="setting-switch-track" aria-hidden="true"></span>
+            <span class="setting-switch-text">${field.value ? "已启用" : "已停用"}</span>
+          </label>
+        </div>
+        ${hint}
+      </div>`;
   }
   if (field.type === "int") {
     return `
-      <label class="setting-item${wide}"${hintAttr}>
+      <label class="setting-item${wide}">
         <span class="field-label">${label}</span>
         <input class="input" type="number" data-setting-key="${key}" min="${Number(field.min ?? 0)}" max="${Number(field.max ?? 1000000)}" step="1" value="${escapeHtml(String(field.value ?? 0))}" />
-        
+        ${hint}
       </label>`;
   }
   if (field.type === "select") {
@@ -2751,10 +2760,10 @@ function settingsFieldHtml(field) {
       return `<option value="${escapeHtml(option)}"${selected}>${escapeHtml(text)}</option>`;
     }).join("");
     return `
-      <label class="setting-item${wide}"${hintAttr}>
+      <label class="setting-item${wide}">
         <span class="field-label">${label}</span>
         <select class="select" data-setting-key="${key}">${options}</select>
-        
+        ${hint}
       </label>`;
   }
   if (field.type === "content_types") {
@@ -2764,35 +2773,61 @@ function settingsFieldHtml(field) {
         ${escapeHtml(ct.label)}
       </button>`).join("");
     return `
-      <div class="setting-item${wide}"${hintAttr}>
+      <div class="setting-item${wide}">
         <span class="field-label">${label}</span>
-        <div class="chips graph-ct-grid" data-setting-ct-group="${key}">${chips}</div>
-        
+        <div class="chips graph-ct-grid setting-ct-chips" data-setting-ct-group="${key}">${chips}</div>
+        ${hint}
       </div>`;
   }
   if (field.type === "lines") {
     const text = Array.isArray(field.value) ? field.value.join("\n") : String(field.value || "");
     return `
-      <label class="setting-item${wide}"${hintAttr}>
+      <label class="setting-item${wide}">
         <span class="field-label">${label}</span>
         <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(text)}</textarea>
-        
+        ${hint}
       </label>`;
   }
   if (field.wide) {
     return `
-      <label class="setting-item${wide}"${hintAttr}>
+      <label class="setting-item${wide}">
         <span class="field-label">${label}</span>
         <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
-        
+        ${hint}
       </label>`;
   }
   return `
-    <label class="setting-item${wide}"${hintAttr}>
+    <label class="setting-item${wide}">
       <span class="field-label">${label}</span>
       <input class="input" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
-      
+      ${hint}
     </label>`;
+}
+
+function updateSettingsNav(index) {
+  state.settingsActiveGroup = index;
+  if (!els.settingsTabs) return;
+  for (const button of els.settingsTabs.querySelectorAll("button[data-settings-tab]")) {
+    button.classList.toggle("on", Number(button.dataset.settingsTab) === index);
+  }
+}
+
+function markSettingsDirty() {
+  if (state.settingsDirty) return;
+  state.settingsDirty = true;
+  if (els.settingsUnsaved) els.settingsUnsaved.hidden = false;
+}
+
+function syncSettingsSpy() {
+  if (!els.settingsGroups) return;
+  const sections = Array.from(els.settingsGroups.querySelectorAll("[data-settings-group]"));
+  if (sections.length === 0) return;
+  const line = els.settingsGroups.scrollTop + 24;
+  let active = 0;
+  for (const section of sections) {
+    if (section.offsetTop <= line) active = Number(section.dataset.settingsGroup);
+  }
+  if (active !== state.settingsActiveGroup) updateSettingsNav(active);
 }
 
 function renderSettings() {
@@ -2803,30 +2838,38 @@ function renderSettings() {
   if (groups.length === 0) {
     if (els.settingsTabs) els.settingsTabs.innerHTML = "";
     els.settingsGroups.innerHTML = "";
+    if (els.settingsTotalCount) els.settingsTotalCount.textContent = "";
     return;
   }
   let active = Number.isInteger(state.settingsActiveGroup) ? state.settingsActiveGroup : 0;
   if (active < 0 || active >= groups.length) active = 0;
   state.settingsActiveGroup = active;
+  if (els.settingsTotalCount) els.settingsTotalCount.textContent = `${groups.length} 类`;
   if (els.settingsTabs) {
     els.settingsTabs.innerHTML = groups.map((group, index) => `
       <button type="button" class="settings-tab${index === active ? " on" : ""}" data-settings-tab="${index}">
-        ${escapeHtml(group.title || "")}
+        <span>${escapeHtml(group.title || "")}</span>
+        <span class="settings-tab-count">${(group.fields || []).length}</span>
       </button>`).join("");
   }
   els.settingsGroups.innerHTML = groups.map((group, index) => `
-    <section class="settings-group" data-settings-group="${index}"${index === active ? "" : " hidden"}>
-      <h3 class="settings-group-title">${escapeHtml(group.title || "")}</h3>
+    <section class="settings-group" data-settings-group="${index}">
+      <div class="settings-group-head">
+        <h3 class="settings-group-title">${escapeHtml(group.title || "")}</h3>
+        <span class="settings-group-count">${(group.fields || []).length} 项</span>
+      </div>
       <div class="settings-grid">
         ${(group.fields || []).map(settingsFieldHtml).join("")}
       </div>
     </section>`).join("");
+  if (els.settingsUnsaved) els.settingsUnsaved.hidden = !state.settingsDirty;
 }
 
 async function loadSettings() {
   try {
     const data = await apiGet("panel/settings");
     state.settingsData = data;
+    state.settingsDirty = false;
     renderSettings();
   } catch (error) {
     toast(`加载全局设置失败：${errorMessage(error)}`, true);
@@ -2870,6 +2913,8 @@ async function saveSettings() {
       values: collectSettingsValues(),
     });
     toast((result && result.message) || "全局设置已保存");
+    state.settingsDirty = false;
+    if (els.settingsUnsaved) els.settingsUnsaved.hidden = true;
     await loadSettings();
     await refreshAll();
   } catch (error) {
@@ -3017,18 +3062,42 @@ function bindEvents() {
     if (!tab) return;
     const index = Number(tab.dataset.settingsTab);
     if (!Number.isInteger(index)) return;
-    state.settingsActiveGroup = index;
-    for (const button of els.settingsTabs.querySelectorAll("button[data-settings-tab]")) {
-      button.classList.toggle("on", Number(button.dataset.settingsTab) === index);
+    updateSettingsNav(index);
+    const section = els.settingsGroups.querySelector(`[data-settings-group="${index}"]`);
+    if (section) {
+      state.settingsSpyLocked = true;
+      if (state.settingsSpyTimer) clearTimeout(state.settingsSpyTimer);
+      state.settingsSpyTimer = setTimeout(() => {
+        state.settingsSpyLocked = false;
+        state.settingsSpyTimer = null;
+      }, 600);
+      els.settingsGroups.scrollTo({ top: Math.max(0, section.offsetTop - 8), behavior: "smooth" });
     }
-    for (const panel of els.settingsGroups.querySelectorAll("[data-settings-group]")) {
-      panel.hidden = Number(panel.dataset.settingsGroup) !== index;
-    }
+  });
+  els.settingsGroups.addEventListener("scroll", () => {
+    if (state.settingsSpyLocked) return;
+    if (state.settingsSpyFrame !== null) return;
+    state.settingsSpyFrame = requestAnimationFrame(() => {
+      state.settingsSpyFrame = null;
+      if (!state.settingsSpyLocked) syncSettingsSpy();
+    });
   });
   els.settingsGroups.addEventListener("click", (event) => {
     const chip = event.target.closest(".chip[data-setting-ct]");
     if (!chip) return;
     chip.classList.toggle("on");
+    markSettingsDirty();
+  });
+  els.settingsGroups.addEventListener("input", (event) => {
+    if (event.target.closest && event.target.closest("[data-setting-key]")) markSettingsDirty();
+  });
+  els.settingsGroups.addEventListener("change", (event) => {
+    const input = event.target.closest ? event.target.closest("input[type='checkbox'][data-setting-key]") : null;
+    if (!input) return;
+    const label = input.closest(".setting-switch");
+    const text = label ? label.querySelector(".setting-switch-text") : null;
+    if (text) text.textContent = input.checked ? "已启用" : "已停用";
+    markSettingsDirty();
   });
 
   els.recordList.addEventListener("click", (event) => {
