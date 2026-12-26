@@ -30,6 +30,9 @@ const TYPE_FALLBACK = {
   friend: "私聊",
 };
 
+const DELETE_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 12h10l1-12M10 11v5M14 11v5"/></svg>`;
+const SEND_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12 20 4l-6 16-3.5-6.5L4 12Z"/></svg>`;
+
 const state = {
   bridge: null,
   tab: "graph",
@@ -297,6 +300,11 @@ function formatTs(ts) {
   if (value <= 0) return "—";
   const date = new Date(value * 1000);
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function avatarInitial(text) {
+  const value = String(text || "").trim();
+  return value ? value.slice(0, 1).toUpperCase() : "?";
 }
 
 function formatCountdown(dueAt) {
@@ -852,6 +860,17 @@ function statusBadge(status) {
   return badge(meta.text, meta.cls);
 }
 
+function statusIcon(status) {
+  const cls = `record-outcome-icon ${escapeHtml(status)}`;
+  if (status === "sent") {
+    return `<span class="${cls}" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg></span>`;
+  }
+  if (status === "failed") {
+    return `<span class="${cls}" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></span>`;
+  }
+  return `<span class="${cls}" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 1.5"/></svg></span>`;
+}
+
 function groupRecordsByMessage(rows) {
   const map = new Map();
   for (const rec of rows) {
@@ -897,24 +916,30 @@ function groupRecordsByMessage(rows) {
 
 function recordOutcomeRow(rec, showRule) {
   const status = String(rec.status || "");
-  const detail = rec.detail
-    ? `<span class="record-detail">${escapeHtml(rec.detail)}</span>`
-    : "";
   const viaText = VIA_TEXT[rec.via] || rec.via || "—";
   const ruleText = [rec.rule_label, rec.rule_name].filter(Boolean).join(" ");
   const ruleHtml = showRule && ruleText
     ? `<span class="record-outcome-rule">${escapeHtml(ruleText)}</span>`
     : "";
+  const detailHtml = rec.detail
+    ? `<span class="record-detail${status === "failed" ? " is-error" : ""}">${escapeHtml(rec.detail)}</span>`
+    : "";
   return `
     <li class="record-outcome ${escapeHtml(status)}">
-      <span class="route-arrow" aria-hidden="true">→</span>
-      ${umoStack([rec.target])}
-      ${statusBadge(status)}
-      <span class="tag">${escapeHtml(viaText)}</span>
-      ${ruleHtml}
-      ${detail}
-      <span class="spacer"></span>
-      <span class="record-time">${escapeHtml(formatTs(rec.ts))}</span>
+      ${statusIcon(status)}
+      <div class="record-outcome-main">
+        <div class="record-outcome-head">
+          ${umoStack([rec.target])}
+          <span class="spacer"></span>
+          <span class="record-time">${escapeHtml(formatTs(rec.ts))}</span>
+        </div>
+        <div class="record-outcome-meta">
+          ${statusBadge(status)}
+          <span class="tag">${escapeHtml(viaText)}</span>
+          ${ruleHtml}
+          ${detailHtml}
+        </div>
+      </div>
     </li>`;
 }
 
@@ -924,6 +949,7 @@ function recordMessageCard(group) {
   const sent = group.records.filter((rec) => rec.status === "sent").length;
   const failed = group.records.filter((rec) => rec.status === "failed").length;
   const pending = total - sent - failed;
+  const tone = failed > 0 ? "failed" : pending > 0 ? "pending" : "sent";
   const statParts = [`${total} 个目标`];
   if (sent) statParts.push(`成功 ${sent}`);
   if (failed) statParts.push(`失败 ${failed}`);
@@ -932,36 +958,47 @@ function recordMessageCard(group) {
     const parts = [];
     if (label) parts.push(`<span class="rule-id">${escapeHtml(label)}</span>`);
     if (name) parts.push(`<span>${escapeHtml(name)}</span>`);
-    return parts.length ? `<span class="record-message-rule">${parts.join("")}</span>` : "";
+    return parts.length ? `<span class="record-msg-rule">${parts.join("")}</span>` : "";
   }).filter(Boolean).join("");
   const multiRules = group.rules.size > 1;
   const typeBadges = (group.contentTypes || [])
     .map((key) => {
       const label = ((state.contentCatalog || []).find((ct) => ct.key === key) || {}).label || key;
-      return `<span class="record-message-type">${escapeHtml(label)}</span>`;
+      return `<span class="record-msg-type">${escapeHtml(label)}</span>`;
     }).join("");
   const mediaHtml = group.mediaRecordId && group.media.length
     ? mediaItemsHtml(group.media, { record: group.mediaRecordId })
     : "";
+  const chevron = `<svg class="record-collapse-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
   return `
-    <li class="record-message${collapsed ? " is-collapsed" : ""}">
-      <div class="record-message-head">
-        <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
-        <span class="record-message-rules">${ruleBadges || '<span class="muted">未匹配规则</span>'}</span>
-        <span class="spacer"></span>
-        <span class="hint">${escapeHtml(statParts.join(" · "))}</span>
-        <button class="small ghost" type="button" data-act="records-pool-toggle" data-pool-key="${escapeHtml(group.key)}" title="只收起 / 展开各出口结果">${collapsed ? "展开目标" : "收起目标"}</button>
+    <li class="record-message msg-card tone-${tone}${collapsed ? " is-collapsed" : ""}">
+      <div class="record-msg-head">
+        <div class="record-msg-meta">
+          <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
+          <span class="record-msg-rules">${ruleBadges || '<span class="muted">未匹配规则</span>'}</span>
+        </div>
+        <button class="record-collapse-btn" type="button" data-act="records-pool-toggle"
+          data-pool-key="${escapeHtml(group.key)}" aria-expanded="${collapsed ? "false" : "true"}"
+          title="只收起 / 展开各出口结果"><span>${collapsed ? "展开目标" : "收起目标"}</span>${chevron}</button>
       </div>
-      <div class="record-message-source">
-        <span class="route-side-label">来源</span>
-        ${umoStack([group.source])}
-        ${typeBadges ? `<span class="record-message-types">${typeBadges}</span>` : ""}
+      <div class="record-msg-body">
+        <div class="record-msg-source">
+          <span class="route-side-label">来源</span>
+          ${umoStack([group.source])}
+          ${typeBadges ? `<span class="record-msg-types">${typeBadges}</span>` : ""}
+        </div>
+        <div class="record-msg-text">${escapeHtml(group.summary || "（无摘要）")}</div>
+        ${mediaHtml}
       </div>
-      <div class="record-message-summary">${escapeHtml(group.summary || "（无摘要）")}</div>
-      ${mediaHtml}
-      <ul class="record-outcomes">
-        ${group.records.map((rec) => recordOutcomeRow(rec, multiRules)).join("")}
-      </ul>
+      <div class="record-msg-results">
+        <div class="record-results-head">
+          <span class="record-results-title">转发结果</span>
+          <span class="record-results-stat">${escapeHtml(statParts.join(" · "))}</span>
+        </div>
+        <ul class="record-outcomes">
+          ${group.records.map((rec) => recordOutcomeRow(rec, multiRules)).join("")}
+        </ul>
+      </div>
     </li>`;
 }
 
@@ -1306,18 +1343,20 @@ function queueItemRow(entry) {
     uid: entry.uid || "",
   });
   return `
-    <li class="item sub-item queue-item" data-drag-id="${escapeHtml(entry.uid || "")}">
-      <span class="drag-handle" draggable="true" title="拖动调整发送顺序" aria-label="拖动调整发送顺序">⋮⋮</span>
-      <div class="sub-item-main">
-        <div class="sub-item-head">
-          ${umoStack([entry.target])}
-          <span class="spacer"></span>
+    <li class="queue-item chat-row outgoing" draggable="true" data-drag-id="${escapeHtml(entry.uid || "")}">
+      <span class="chat-avatar outgoing" aria-hidden="true">${SEND_ICON_SVG}</span>
+      <div class="chat-body">
+        <div class="chat-meta">
           ${tags.join("")}
+          <button class="item-delete-btn" type="button" data-act="queue-item-delete"
+            data-uid="${escapeHtml(entry.uid || "")}" title="删除" aria-label="删除">${DELETE_ICON_SVG}</button>
         </div>
-        <div class="item-meta">${escapeHtml(entry.summary || "（无摘要）")}</div>
-        ${mediaHtml}
+        <div class="chat-bubble">
+          <div class="chat-target"><span class="route-side-label">发往</span>${umoStack([entry.target])}</div>
+          <div class="chat-text">${escapeHtml(entry.summary || "（无摘要）")}</div>
+          ${mediaHtml}
+        </div>
       </div>
-      <button class="small ghost danger" type="button" data-act="queue-item-delete" data-uid="${escapeHtml(entry.uid || "")}">删除</button>
     </li>`;
 }
 
@@ -1356,13 +1395,15 @@ function renderQueue() {
   }
   const groups = groupQueueEntries(entries);
   els.queueEntries.innerHTML = groups.map((group) => `
-    <li class="queue-group" data-rule-key="${escapeHtml(group.key)}">
+    <li class="queue-group msg-card" data-rule-key="${escapeHtml(group.key)}">
       <div class="group-head">
-        <span class="rule-id">${escapeHtml(group.rule_label || "?")}</span>
-        <span class="item-title">${escapeHtml(group.rule_name || "未命名规则")}</span>
+        <span class="record-msg-rule">
+          <span class="rule-id">${escapeHtml(group.rule_label || "?")}</span>
+          <span>${escapeHtml(group.rule_name || "未命名规则")}</span>
+        </span>
         <span class="hint">${group.items.length} 条待发 · 拖动排序</span>
       </div>
-      <ul class="item-list drag-list">
+      <ul class="item-list drag-list chat-list">
         ${group.items.map(queueItemRow).join("")}
       </ul>
     </li>`).join("");
@@ -1372,24 +1413,28 @@ function renderQueue() {
 /* ---- 渲染：定时汇总 ---- */
 
 function poolItemRow(pool, item) {
-  const sender = item.sender_name ? ` · ${item.sender_name}` : "";
   const mediaHtml = mediaItemsHtml(item.media, {
     pool: pool.key || "",
     uid: item.uid || "",
   });
+  const avatarSeed = item.sender_name || String(item.source_umo || "").split(":")[0] || "";
   return `
-    <li class="item sub-item pool-item" data-drag-id="${escapeHtml(item.uid || "")}">
-      <span class="drag-handle" draggable="true" title="拖动调整汇总顺序" aria-label="拖动调整汇总顺序">⋮⋮</span>
-      <div class="sub-item-main">
-        <div class="sub-item-head">
-          ${umoStack([item.source_umo])}
-          <span class="spacer"></span>
-          <span class="record-time">${escapeHtml(formatTs(item.ts))}${escapeHtml(sender)}</span>
+    <li class="pool-item chat-row incoming" draggable="true" data-drag-id="${escapeHtml(item.uid || "")}">
+      <span class="chat-avatar incoming" aria-hidden="true">${escapeHtml(avatarInitial(avatarSeed))}</span>
+      <div class="chat-body">
+        <div class="chat-meta">
+          <span class="chat-sender">${escapeHtml(item.sender_name || "未知发送者")}</span>
+          <span class="record-time">${escapeHtml(formatTs(item.ts))}</span>
+          <button class="item-delete-btn" type="button" data-act="digest-item-delete"
+            data-pool="${escapeHtml(pool.key)}" data-uid="${escapeHtml(item.uid || "")}"
+            title="删除" aria-label="删除">${DELETE_ICON_SVG}</button>
         </div>
-        <div class="item-meta">${escapeHtml(item.summary || "（无摘要）")}</div>
-        ${mediaHtml}
+        <div class="chat-bubble">
+          <div class="chat-target"><span class="route-side-label">来自</span>${umoStack([item.source_umo])}</div>
+          <div class="chat-text">${escapeHtml(item.summary || "（无摘要）")}</div>
+          ${mediaHtml}
+        </div>
       </div>
-      <button class="small ghost danger" type="button" data-act="digest-item-delete" data-pool="${escapeHtml(pool.key)}" data-uid="${escapeHtml(item.uid || "")}">删除</button>
     </li>`;
 }
 
@@ -1431,16 +1476,18 @@ function renderDigest() {
     if (pool.also_send) tags.push(badge("同时照常转发"));
     if (pool.preserve_forward) tags.push(badge("聊天记录单独发"));
     const itemsHtml = items.length
-      ? `<ul class="item-list drag-list" data-pool-key="${escapeHtml(pool.key)}">
+      ? `<ul class="item-list drag-list chat-list" data-pool-key="${escapeHtml(pool.key)}">
            ${items.map((item) => poolItemRow(pool, item)).join("")}
          </ul>
          <span class="hint">拖动排序</span>`
       : "";
     return `
-      <li class="item digest-pool">
-        <div class="item-head">
-          <span class="rule-id">${escapeHtml(pool.rule_label || "?")}</span>
-          <span class="item-title">${escapeHtml(title)}</span>
+      <li class="digest-pool msg-card">
+        <div class="item-head digest-pool-head">
+          <span class="record-msg-rule">
+            <span class="rule-id">${escapeHtml(pool.rule_label || "?")}</span>
+            <span>${escapeHtml(title)}</span>
+          </span>
           <div class="item-actions">
             <button class="small" type="button" data-act="digest-flush-pool" data-pool="${escapeHtml(pool.key)}">立即发送</button>
           </div>
@@ -2315,15 +2362,24 @@ async function handleQueueClick(event) {
 /* ---- 拖动排序（HTML5 drag）；handle 是唯一的拖动起点，避免和按钮点击打架 ---- */
 
 function setupDragSort(container, options) {
-  const { item, group, onReorder, onCancel } = options;
+  const { item, group, onReorder, onCancel, wholeItem = false } = options;
   let dragging = null;
   let draggingGroup = null;
   let dropped = false;
 
   container.addEventListener("dragstart", (event) => {
-    const handle = event.target.closest ? event.target.closest(".drag-handle") : null;
-    if (!handle) return;
-    const itemEl = handle.closest(item);
+    let itemEl = null;
+    if (wholeItem) {
+      if (event.target.closest && event.target.closest("button, input, textarea, select, a")) {
+        event.preventDefault();
+        return;
+      }
+      itemEl = event.target.closest ? event.target.closest(item) : null;
+    } else {
+      const handle = event.target.closest ? event.target.closest(".drag-handle") : null;
+      if (!handle) return;
+      itemEl = handle.closest(item);
+    }
     if (!itemEl) return;
     dragging = itemEl;
     draggingGroup = group ? itemEl.closest(group) : container;
@@ -3154,6 +3210,7 @@ function bindEvents() {
   setupDragSort(els.queueEntries, {
     item: "li.queue-item",
     group: ".queue-group",
+    wholeItem: true,
     onReorder: (order, groupEl) => {
       const ruleKey = groupEl && groupEl.dataset ? groupEl.dataset.ruleKey : "";
       if (!ruleKey) return;
@@ -3164,6 +3221,7 @@ function bindEvents() {
   setupDragSort(els.digestPools, {
     item: "li.pool-item",
     group: ".drag-list",
+    wholeItem: true,
     onReorder: (order, groupEl) => {
       const poolKey = groupEl && groupEl.dataset ? groupEl.dataset.poolKey : "";
       if (!poolKey) return;
