@@ -3799,6 +3799,57 @@ body[data-panel-mode="simple"] .advanced-only {
   line-height: 1.5;
 }
 
+.setting-vars {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.setting-vars-label {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.setting-var-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.setting-var-name {
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.setting-var-desc {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.setting-var-chip:hover {
+  color: var(--accent);
+  border-color: var(--accent-soft-line);
+  background: var(--accent-soft);
+}
+
+.setting-var-chip:hover .setting-var-name,
+.setting-var-chip:hover .setting-var-desc {
+  color: var(--accent);
+}
+
 /* ============================ 9. 响应式 ============================ */
 @media (max-width: 960px) {
   .app-shell {

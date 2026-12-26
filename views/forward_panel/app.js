@@ -2752,6 +2752,48 @@ async function openVideoMedia(el) {
   }
 }
 
+function settingFieldVariables(field) {
+  const hint = String(field.hint || "");
+  const found = [];
+  const pattern = /\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g;
+  let match = null;
+  while ((match = pattern.exec(hint))) {
+    if (!found.includes(match[0])) found.push(match[0]);
+  }
+  return found;
+}
+
+const SETTING_VARIABLE_LABELS = {
+  sender_name: "发送者昵称",
+  sender_id: "发送者 ID",
+  platform: "平台名称",
+  msg_type: "消息类型",
+  conversation_id: "会话 ID",
+  window: "时间范围",
+  count: "条数",
+  rule: "规则名",
+  sources: "来源会话",
+  part: "分批序号",
+};
+
+function settingVarsHtml(field, targetId) {
+  const variables = settingFieldVariables(field);
+  if (variables.length === 0) return "";
+  const buttons = variables.map((token) => {
+    const name = token.replace(/[{}]/g, "");
+    const definition = SETTING_VARIABLE_LABELS[name] || "";
+    const tip = definition ? `点击插入 ${token}：${definition}` : `点击插入 ${token}`;
+    const aria = definition ? `插入变量 ${token}：${definition}` : `插入变量 ${token}`;
+    return `
+    <button type="button" class="setting-var-chip" data-insert-var="${escapeHtml(token)}"
+      data-var-target="${targetId}" data-tip="${escapeHtml(tip)}" aria-label="${escapeHtml(aria)}">
+      <span class="setting-var-name">${escapeHtml(token)}</span>
+      ${definition ? `<span class="setting-var-desc">${escapeHtml(definition)}</span>` : ""}
+    </button>`;
+  }).join("");
+  return `<div class="setting-vars" aria-label="可插入变量"><span class="setting-vars-label">插入变量</span>${buttons}</div>`;
+}
+
 function settingsFieldHtml(field) {
   const key = escapeHtml(field.key);
   const inputId = `setting-${key}`;
@@ -2808,6 +2850,7 @@ function settingsFieldHtml(field) {
       <div class="setting-item${wide}">
         <label class="field-label" for="${inputId}">${label}${help}</label>
         <textarea class="textarea" id="${inputId}" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(text)}</textarea>
+        ${settingVarsHtml(field, inputId)}
       </div>`;
   }
   if (field.wide) {
@@ -2815,12 +2858,14 @@ function settingsFieldHtml(field) {
       <div class="setting-item${wide}">
         <label class="field-label" for="${inputId}">${label}${help}</label>
         <textarea class="textarea" id="${inputId}" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
+        ${settingVarsHtml(field, inputId)}
       </div>`;
   }
   return `
     <div class="setting-item${wide}">
       <label class="field-label" for="${inputId}">${label}${help}</label>
       <input class="input" id="${inputId}" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
+      ${settingVarsHtml(field, inputId)}
     </div>`;
 }
 
@@ -2836,6 +2881,27 @@ function markSettingsDirty() {
   if (state.settingsDirty) return;
   state.settingsDirty = true;
   if (els.settingsUnsaved) els.settingsUnsaved.hidden = false;
+}
+
+function insertSettingVariable(button) {
+  const targetId = button.dataset.varTarget || "";
+  const token = button.dataset.insertVar || "";
+  const input = targetId ? document.getElementById(targetId) : null;
+  if (!input || !token) return;
+  const value = String(input.value || "");
+  const rawStart = input.selectionStart;
+  const rawEnd = input.selectionEnd;
+  const start = typeof rawStart === "number" ? rawStart : value.length;
+  const end = typeof rawEnd === "number" ? rawEnd : start;
+  if (typeof input.setRangeText === "function") {
+    input.setRangeText(token, start, end, "end");
+  } else {
+    input.value = value.slice(0, start) + token + value.slice(end);
+    input.selectionStart = start + token.length;
+    input.selectionEnd = start + token.length;
+  }
+  input.focus();
+  markSettingsDirty();
 }
 
 function syncSettingsSpy() {
@@ -3133,6 +3199,11 @@ function bindEvents() {
     });
   });
   els.settingsGroups.addEventListener("click", (event) => {
+    const varButton = event.target.closest("button[data-insert-var]");
+    if (varButton) {
+      insertSettingVariable(varButton);
+      return;
+    }
     const chip = event.target.closest(".chip[data-setting-ct]");
     if (!chip) return;
     chip.classList.toggle("on");

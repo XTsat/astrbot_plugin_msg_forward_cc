@@ -270,7 +270,7 @@
       "header_template": {
         "description": "来源信息头模板",
         "type": "text",
-        "hint": "可用变量：{sender_name} {sender_id} {platform} {msg_type} {conversation_id}，留空用默认格式。",
+        "hint": "可用变量：{sender_name}（发送者昵称）、{sender_id}（发送者 ID）、{platform}（平台名称）、{msg_type}（消息类型：群聊 / 私聊）、{conversation_id}（会话 ID）；留空用默认格式。",
         "default": "[转发] {sender_name} ({sender_id})\n来自 {platform} 的 {msg_type}（ID: {conversation_id}）消息"
       },
       "default_content_types": {
