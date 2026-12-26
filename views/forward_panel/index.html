@@ -229,11 +229,11 @@
                       </select>
                     </label>
                     <div class="field advanced-only" id="graph-digest-content-field">
-                      <span class="field-label">进汇总池的内容类型 <span class="hint">不选 = 所有转发内容都进池</span></span>
+                      <span class="field-label">进汇总池的内容类型 <span class="field-help" tabindex="0" role="img" aria-label="说明：不选 = 所有转发内容都进池" data-tip="不选 = 所有转发内容都进池">?</span></span>
                       <div class="graph-ct-grid" id="graph-digest-content-types"></div>
                     </div>
                     <label class="field advanced-only" id="graph-digest-unpooled-field">
-                      <span class="field-label">未进池内容的发送间隔（秒，0=不延迟）<span class="hint">「进汇总池的内容类型」没勾中的内容走普通流程时，按这个间隔逐条发出；与发送队列间隔分开</span></span>
+                      <span class="field-label">未进池内容的发送间隔（秒，0=不延迟）<span class="field-help" tabindex="0" role="img" aria-label="说明：「进汇总池的内容类型」没勾中的内容走普通流程时，按这个间隔逐条发出；与发送队列间隔分开" data-tip="「进汇总池的内容类型」没勾中的内容走普通流程时，按这个间隔逐条发出；与发送队列间隔分开">?</span></span>
                       <input class="input" id="graph-digest-unpooled" type="number" min="0" max="86400" step="1" />
                     </label>
                   </div>
@@ -263,11 +263,11 @@
                     </label>
                   </div>
                   <label class="field" id="graph-filter-patterns-field">
-                    <span class="field-label">过滤规则列表 <span class="hint">每行一条，regex: 前缀为正则；留空继承全局</span></span>
+                    <span class="field-label">过滤规则列表 <span class="field-help" tabindex="0" role="img" aria-label="说明：每行一条，regex: 前缀为正则；留空继承全局" data-tip="每行一条，regex: 前缀为正则；留空继承全局">?</span></span>
                     <textarea class="textarea" id="graph-filter-patterns" rows="2" spellcheck="false"></textarea>
                   </label>
                   <label class="field" id="graph-sender-filter-list-field">
-                    <span class="field-label">用户名单 <span class="hint">每行一个 UID（见 /sid）；留空继承全局名单</span></span>
+                    <span class="field-label">用户名单 <span class="field-help" tabindex="0" role="img" aria-label="说明：每行一个 UID（见 /sid）；留空继承全局名单" data-tip="每行一个 UID（见 /sid）；留空继承全局名单">?</span></span>
                     <textarea class="textarea" id="graph-sender-filter-list" rows="2" spellcheck="false"></textarea>
                   </label>
                 </div>
@@ -295,7 +295,7 @@
                     <label class="field field-check"><input type="checkbox" id="graph-use-proxy" /><span>媒体下载走代理</span></label>
                   </div>
                   <label class="field" id="graph-proxy-field">
-                    <span class="field-label">代理地址 <span class="hint">开代理后留空 = AstrBot 自带代理</span></span>
+                    <span class="field-label">代理地址 <span class="field-help" tabindex="0" role="img" aria-label="说明：开代理后留空 = AstrBot 自带代理" data-tip="开代理后留空 = AstrBot 自带代理">?</span></span>
                     <input class="input" id="graph-proxy-url" type="text" placeholder="http://127.0.0.1:7890 或 socks5://..." />
                   </label>
                 </div>
@@ -389,6 +389,7 @@
     </div>
 
     <div id="toast" aria-live="polite"></div>
+    <div class="field-tooltip" id="field-tooltip" role="tooltip" hidden></div>
 
     <div class="media-modal" id="media-modal" hidden>
       <div class="media-modal-card" role="dialog" aria-modal="true" aria-label="视频播放">

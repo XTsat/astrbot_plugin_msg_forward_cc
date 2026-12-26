@@ -184,6 +184,7 @@ const els = {
   settingsEmpty: document.getElementById("settings-empty"),
   btnSettingsSave: document.getElementById("btn-settings-save"),
   toast: document.getElementById("toast"),
+  fieldTooltip: document.getElementById("field-tooltip"),
   mediaModal: document.getElementById("media-modal"),
   mediaModalBody: document.getElementById("media-modal-body"),
   mediaModalClose: document.getElementById("media-modal-close"),
@@ -292,6 +293,27 @@ function toast(message, isError) {
   if (isError) node.className = "err";
   els.toast.appendChild(node);
   setTimeout(() => node.remove(), isError ? 5200 : 3200);
+}
+
+function positionFieldTooltip(target) {
+  const tip = els.fieldTooltip;
+  if (!tip || !target) return;
+  const text = target.dataset.tip || "";
+  if (!text) return;
+  tip.textContent = text;
+  tip.hidden = false;
+  const rect = target.getBoundingClientRect();
+  const tipRect = tip.getBoundingClientRect();
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
+  let top = rect.top - tipRect.height - 8;
+  if (top < 8) top = Math.min(window.innerHeight - tipRect.height - 8, rect.bottom + 8);
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function hideFieldTooltip() {
+  if (els.fieldTooltip) els.fieldTooltip.hidden = true;
 }
 
 function pad(value) {
@@ -597,11 +619,15 @@ function inlineSettingDisplay(field) {
   return String(field.value ?? "");
 }
 
+function fieldHelpHtml(hint) {
+  const text = String(hint || "").trim();
+  if (!text) return "";
+  return `<span class="field-help" tabindex="0" role="img" aria-label="说明：${escapeHtml(text)}" data-tip="${escapeHtml(text)}">?</span>`;
+}
+
 function inlineSettingCard(field) {
   const tone = field.type === "bool" ? (field.value ? "ok" : "warn") : "";
-  const title = field.hint
-    ? `<div class="stat-label" title="${escapeHtml(field.hint)}">${escapeHtml(field.label)}</div>`
-    : `<div class="stat-label">${escapeHtml(field.label)}</div>`;
+  const title = `<div class="stat-label">${escapeHtml(field.label)}${fieldHelpHtml(field.hint)}</div>`;
   if (field.type === "bool") {
     return `
       <div class="stat stat-editable ${tone}" data-inline-field="${escapeHtml(field.key)}">
@@ -613,7 +639,7 @@ function inlineSettingCard(field) {
   return `
     <div class="stat stat-editable stat-editable-value" data-inline-field="${escapeHtml(field.key)}"
         data-inline-edit="1" data-inline-orig="${escapeHtml(String(field.value ?? ""))}"
-        role="button" tabindex="0" title="${escapeHtml(field.hint || "点击修改")}">
+        role="button" tabindex="0" title="点击修改">
       ${title}
       <div class="stat-value" data-inline-display>${escapeHtml(inlineSettingDisplay(field))}</div>
       ${inlineSettingControl(field)}
@@ -2728,30 +2754,29 @@ async function openVideoMedia(el) {
 
 function settingsFieldHtml(field) {
   const key = escapeHtml(field.key);
+  const inputId = `setting-${key}`;
   const label = escapeHtml(field.label || field.key);
+  const help = fieldHelpHtml(field.hint);
   const wide = field.wide ? " wide" : "";
-  const hint = field.hint ? `<span class="setting-hint">${escapeHtml(field.hint)}</span>` : "";
   if (field.type === "bool") {
     return `
       <div class="setting-item setting-toggle${wide}">
         <div class="setting-toggle-row">
-          <span class="field-label">${label}</span>
+          <span class="field-label">${label}${help}</span>
           <label class="setting-switch">
-            <input type="checkbox" data-setting-key="${key}"${field.value ? " checked" : ""} />
+            <input type="checkbox" id="${inputId}" data-setting-key="${key}"${field.value ? " checked" : ""} />
             <span class="setting-switch-track" aria-hidden="true"></span>
             <span class="setting-switch-text">${field.value ? "已启用" : "已停用"}</span>
           </label>
         </div>
-        ${hint}
       </div>`;
   }
   if (field.type === "int") {
     return `
-      <label class="setting-item${wide}">
-        <span class="field-label">${label}</span>
-        <input class="input" type="number" data-setting-key="${key}" min="${Number(field.min ?? 0)}" max="${Number(field.max ?? 1000000)}" step="1" value="${escapeHtml(String(field.value ?? 0))}" />
-        ${hint}
-      </label>`;
+      <div class="setting-item${wide}">
+        <label class="field-label" for="${inputId}">${label}${help}</label>
+        <input class="input" id="${inputId}" type="number" data-setting-key="${key}" min="${Number(field.min ?? 0)}" max="${Number(field.max ?? 1000000)}" step="1" value="${escapeHtml(String(field.value ?? 0))}" />
+      </div>`;
   }
   if (field.type === "select") {
     const options = (field.options || []).map((option, index) => {
@@ -2760,11 +2785,10 @@ function settingsFieldHtml(field) {
       return `<option value="${escapeHtml(option)}"${selected}>${escapeHtml(text)}</option>`;
     }).join("");
     return `
-      <label class="setting-item${wide}">
-        <span class="field-label">${label}</span>
-        <select class="select" data-setting-key="${key}">${options}</select>
-        ${hint}
-      </label>`;
+      <div class="setting-item${wide}">
+        <label class="field-label" for="${inputId}">${label}${help}</label>
+        <select class="select" id="${inputId}" data-setting-key="${key}">${options}</select>
+      </div>`;
   }
   if (field.type === "content_types") {
     const chosen = new Set(Array.isArray(field.value) ? field.value : []);
@@ -2774,34 +2798,30 @@ function settingsFieldHtml(field) {
       </button>`).join("");
     return `
       <div class="setting-item${wide}">
-        <span class="field-label">${label}</span>
+        <span class="field-label">${label}${help}</span>
         <div class="chips graph-ct-grid setting-ct-chips" data-setting-ct-group="${key}">${chips}</div>
-        ${hint}
       </div>`;
   }
   if (field.type === "lines") {
     const text = Array.isArray(field.value) ? field.value.join("\n") : String(field.value || "");
     return `
-      <label class="setting-item${wide}">
-        <span class="field-label">${label}</span>
-        <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(text)}</textarea>
-        ${hint}
-      </label>`;
+      <div class="setting-item${wide}">
+        <label class="field-label" for="${inputId}">${label}${help}</label>
+        <textarea class="textarea" id="${inputId}" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(text)}</textarea>
+      </div>`;
   }
   if (field.wide) {
     return `
-      <label class="setting-item${wide}">
-        <span class="field-label">${label}</span>
-        <textarea class="textarea" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
-        ${hint}
-      </label>`;
+      <div class="setting-item${wide}">
+        <label class="field-label" for="${inputId}">${label}${help}</label>
+        <textarea class="textarea" id="${inputId}" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
+      </div>`;
   }
   return `
-    <label class="setting-item${wide}">
-      <span class="field-label">${label}</span>
-      <input class="input" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
-      ${hint}
-    </label>`;
+    <div class="setting-item${wide}">
+      <label class="field-label" for="${inputId}">${label}${help}</label>
+      <input class="input" id="${inputId}" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
+    </div>`;
 }
 
 function updateSettingsNav(index) {
@@ -3017,6 +3037,36 @@ function closeUmoPicker(apply) {
 }
 
 function bindEvents() {
+  document.addEventListener("pointerover", (event) => {
+    const target = event.target.closest ? event.target.closest("[data-tip]") : null;
+    if (target) positionFieldTooltip(target);
+  });
+  document.addEventListener("pointerout", (event) => {
+    const target = event.target.closest ? event.target.closest("[data-tip]") : null;
+    if (!target) return;
+    const related = event.relatedTarget && event.relatedTarget.closest ? event.relatedTarget.closest("[data-tip]") : null;
+    if (related === target) return;
+    hideFieldTooltip();
+  });
+  document.addEventListener("focusin", (event) => {
+    const target = event.target.closest ? event.target.closest("[data-tip]") : null;
+    if (target) positionFieldTooltip(target);
+  });
+  document.addEventListener("focusout", (event) => {
+    if (event.target.closest && event.target.closest("[data-tip]")) hideFieldTooltip();
+  });
+  document.addEventListener("click", (event) => {
+    const help = event.target.closest ? event.target.closest(".field-help") : null;
+    if (!help) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") hideFieldTooltip();
+  });
+  document.addEventListener("scroll", hideFieldTooltip, true);
+  window.addEventListener("resize", hideFieldTooltip);
+
   els.tabs.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-tab]");
     if (button) switchTab(button.dataset.tab);

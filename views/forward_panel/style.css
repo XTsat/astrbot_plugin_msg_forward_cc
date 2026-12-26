@@ -3361,6 +3361,49 @@ body[data-chat-side="right"] .chat-bubble {
   color: var(--bad-text);
 }
 
+.field-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-left: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: help;
+  user-select: none;
+}
+
+.field-help:hover,
+.field-help:focus-visible {
+  color: var(--text);
+  border-color: var(--muted);
+  outline: none;
+}
+
+.field-tooltip {
+  position: fixed;
+  z-index: 2000;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(30, 34, 42, 0.96);
+  color: #f4f6f9;
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  white-space: normal;
+  word-break: break-word;
+  box-shadow: 0 8px 24px var(--shadow-pop);
+  pointer-events: none;
+}
+
 .modal {
   position: fixed;
   inset: 0;
@@ -3653,10 +3696,17 @@ body[data-panel-mode="simple"] .advanced-only {
 }
 
 .setting-item .field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--muted);
   font-size: var(--fs-xs);
   font-weight: 600;
   line-height: 1.45;
+}
+
+.setting-item .field-label .field-help {
+  margin-left: 0;
 }
 
 .setting-item .input,
