@@ -333,6 +333,42 @@ def _normalize_media(media) -> list[dict]:
     return out
 
 
+def _normalize_forward_preview(value) -> dict | None:
+    """把落盘的聊天记录预览规整回可展示结构（防止旧 / 损坏数据）。"""
+    if not isinstance(value, dict):
+        return None
+    raw_nodes = value.get("nodes")
+    if not isinstance(raw_nodes, list):
+        return None
+    nodes: list[dict] = []
+    for item in raw_nodes:
+        if len(nodes) >= _TRACK_FORWARD_PREVIEW_NODES:
+            break
+        if not isinstance(item, dict):
+            continue
+        media: list[dict] = []
+        raw_media = item.get("media")
+        if isinstance(raw_media, list):
+            for entry in raw_media:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    index = int(entry.get("index"))
+                except (TypeError, ValueError):
+                    continue
+                if index < 0:
+                    continue
+                media.append({"index": index, "kind": str(entry.get("kind") or "file")})
+        nodes.append({
+            "name": str(item.get("name") or "")[:60],
+            "text": str(item.get("text") or "")[:_TRACK_FORWARD_PREVIEW_TEXT + 1],
+            "media": media,
+        })
+    if not nodes:
+        return None
+    return {"nodes": nodes, "truncated": bool(value.get("truncated"))}
+
+
 def _track_state(self) -> dict:
     """取转发记录容器（懒创建，供未跑 __init__ 的测试实例使用）。"""
     state = getattr(self, "_forward_track", None)
@@ -342,6 +378,20 @@ def _track_state(self) -> dict:
     if not isinstance(state.get("index"), dict):
         state["index"] = {}
     return state
+
+
+def _track_apply_status_count(state: dict, previous: str, status: str) -> None:
+    """状态迁移时调整累计成功 / 失败计数（同一状态重复更新不重复计数）。"""
+    if previous == status:
+        return
+    if previous == "sent":
+        state["sent"] = max(0, int(state.get("sent") or 0) - 1)
+    elif previous == "failed":
+        state["failed"] = max(0, int(state.get("failed") or 0) - 1)
+    if status == "sent":
+        state["sent"] = int(state.get("sent") or 0) + 1
+    elif status == "failed":
+        state["failed"] = int(state.get("failed") or 0) + 1
 
 
 def _track_forward(self, *, status: str, via: str = "", summary: str = "",
@@ -364,6 +414,7 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
     media_items = _normalize_media(media)
     record = state["index"].get(key) if key else None
     if record is not None:
+        previous_status = str(record.get("status") or "")
         record["ts"] = now
         record["status"] = status
         if via:
@@ -389,10 +440,7 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
         record["detail"] = str(detail or "")
         if media_items:
             record["media"] = media_items
-        if status == "sent":
-            state["sent"] = int(state.get("sent") or 0) + 1
-        elif status == "failed":
-            state["failed"] = int(state.get("failed") or 0) + 1
+        _track_apply_status_count(state, previous_status, status)
         _track_save(self)
         return record
     state["seq"] += 1
@@ -442,13 +490,11 @@ def _track_mark(self, key: str, *, status: str, detail: str = "") -> bool:
         return False
     if status not in _TRACK_STATUSES:
         return False
+    previous_status = str(record.get("status") or "")
     record["status"] = status
     record["ts"] = time.time()
     record["detail"] = str(detail or "")
-    if status == "failed":
-        state["failed"] = int(state.get("failed") or 0) + 1
-    elif status == "sent":
-        state["sent"] = int(state.get("sent") or 0) + 1
+    _track_apply_status_count(state, previous_status, status)
     _track_save(self)
     return True
 
@@ -631,6 +677,12 @@ def _track_load(self) -> int:
             "key": str(item.get("key") or ""),
             "media": _normalize_media(item.get("media")),
         }
+        digest_batch = str(item.get("digest_batch") or "")
+        if digest_batch:
+            record["digest_batch"] = digest_batch
+        preview = _normalize_forward_preview(item.get("forward_preview"))
+        if preview:
+            record["forward_preview"] = preview
         records.append(record)
     records = records[-_TRACK_MAX_RECORDS:]
     index: dict = {}
@@ -646,8 +698,23 @@ def _track_load(self) -> int:
             seq = max(seq, int(data.get("seq") or 0))
         except (TypeError, ValueError):
             pass
-    sent = int(data.get("sent") or 0) if isinstance(data, dict) else 0
-    failed = int(data.get("failed") or 0) if isinstance(data, dict) else 0
+    sent = max(0, int(data.get("sent") or 0)) if isinstance(data, dict) else 0
+    failed = max(0, int(data.get("failed") or 0)) if isinstance(data, dict) else 0
+    repaired = False
+    max_possible = max(seq, len(records))
+    if sent + failed > max_possible:
+        # 旧版每次重试都会把 failed 再 +1，可能出现远超总记录数的累计值；
+        # 能确定的只有当前保留记录里的失败条数，按它修复掉历史膨胀。
+        failed_in_buffer = sum(1 for record in records if record["status"] == "failed")
+        logger.warning(
+            f"⚠️ [astrbot_plugin_msg_forward_cc] 转发记录累计失败数异常（{failed}，"
+            f"总记录 {max_possible}），已修复为当前保留的失败记录数 {failed_in_buffer}"
+        )
+        failed = failed_in_buffer
+        repaired = True
+    if sent > max_possible:
+        sent = sum(1 for record in records if record["status"] == "sent")
+        repaired = True
     self._forward_track = {
         "records": records,
         "index": index,
@@ -655,6 +722,8 @@ def _track_load(self) -> int:
         "sent": sent,
         "failed": failed,
     }
+    if repaired:
+        _track_save(self, force=True)
     if records:
         logger.info(f"✅ [astrbot_plugin_msg_forward_cc] 已从磁盘恢复 {len(records)} 条转发记录")
     return len(records)
