@@ -45,7 +45,6 @@ const state = {
   defaultCooldown: 0,
   settingsData: null,
   settingsActiveGroup: 0,
-  shellWidth: null,
   recordLayout: "masonry",
   recordCompact: false,
   recordLayoutLoaded: false,
@@ -84,7 +83,6 @@ const els = {
   statusText: document.getElementById("status-text"),
   btnRefresh: document.getElementById("btn-refresh"),
   panelModeSwitch: document.getElementById("panel-mode-switch"),
-  pageResizer: document.getElementById("page-resizer"),
   stats: document.getElementById("stats"),
   tabs: document.getElementById("tabs"),
   tabRecordsCount: document.getElementById("tab-records-count"),
@@ -437,10 +435,6 @@ async function loadState(options = {}) {
       : [];
     state.defaultCooldown = Number(data.default_cooldown || 0);
     state.umoInfo = { ...state.umoInfo, ...(data.umo_info || {}) };
-    const savedWidth = data.ui && Number(data.ui.shell_width);
-    if (state.shellWidth === null && Number.isFinite(savedWidth) && savedWidth >= 600) {
-      setShellWidth(savedWidth);
-    }
     if (!state.recordLayoutLoaded) {
       const savedLayout = data.ui && data.ui.records_layout;
       if (RECORD_LAYOUTS.includes(savedLayout)) state.recordLayout = savedLayout;
@@ -2227,74 +2221,6 @@ function renderState() {
 
 /* ---- 标签页与事件 ---- */
 
-const DEFAULT_SHELL_WIDTH = 1320;
-const MIN_SHELL_WIDTH = 720;
-
-function setShellWidth(width) {
-  const clientWidth = document.documentElement.clientWidth || window.innerWidth || DEFAULT_SHELL_WIDTH;
-  const maxWidth = Math.max(MIN_SHELL_WIDTH, clientWidth - 24);
-  const next = Math.max(MIN_SHELL_WIDTH, Math.min(maxWidth, Math.round(width)));
-  state.shellWidth = next;
-  document.documentElement.style.setProperty("--shell", `${next}px`);
-  relayoutAfterWidthChange();
-  return next;
-}
-
-function relayoutAfterWidthChange() {
-  // 宽度变化后瀑布流要按新列宽重排，节点图也要重新计算可视区域
-  scheduleMasonryLayout();
-  if (state.tab === "graph") {
-    if (!state.graphViewTouched) fitGraphView();
-    if (state.graphSelected && !els.graphEditor.hidden) {
-      positionGraphEditor(selectedGraphNode());
-    }
-  }
-}
-
-function saveShellWidth() {
-  if (!Number.isFinite(state.shellWidth)) return;
-  apiPost("panel/action", { action: "ui_prefs_update", shell_width: state.shellWidth })
-    .catch(() => {});
-}
-
-function bindPageResizer() {
-  const handle = els.pageResizer;
-  if (!handle) return;
-  let dragging = false;
-  const onMove = (event) => {
-    if (!dragging) return;
-    const clientWidth = document.documentElement.clientWidth || window.innerWidth || DEFAULT_SHELL_WIDTH;
-    const center = clientWidth / 2;
-    setShellWidth((event.clientX - center) * 2);
-  };
-  const stop = () => {
-    if (!dragging) return;
-    dragging = false;
-    handle.classList.remove("is-dragging");
-    document.body.classList.remove("is-resizing-page");
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", stop);
-    window.removeEventListener("pointercancel", stop);
-    saveShellWidth();
-    if (state.tab === "graph") renderGraph();
-  };
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== undefined && event.button !== 0) return;
-    event.preventDefault();
-    dragging = true;
-    handle.classList.add("is-dragging");
-    document.body.classList.add("is-resizing-page");
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", stop);
-    window.addEventListener("pointercancel", stop);
-  });
-  handle.addEventListener("dblclick", () => {
-    setShellWidth(DEFAULT_SHELL_WIDTH);
-    saveShellWidth();
-    if (state.tab === "graph") renderGraph();
-  });
-}
-
 function applyPanelMode(mode) {
   state.panelMode = mode === "complex" ? "complex" : "simple";
   document.body.dataset.panelMode = state.panelMode;
@@ -3305,6 +3231,12 @@ function bindEvents() {
 
   window.addEventListener("resize", () => {
     if (state.tab === "records") scheduleMasonryLayout();
+    if (state.tab === "graph") {
+      if (!state.graphViewTouched) fitGraphView();
+      if (state.graphSelected && !els.graphEditor.hidden) {
+        positionGraphEditor(selectedGraphNode());
+      }
+    }
   });
 
   window.addEventListener("beforeunload", () => {
@@ -3349,7 +3281,6 @@ async function main() {
     });
   }
   bindEvents();
-  bindPageResizer();
   applyPanelMode(state.panelMode);
   applyRecordLayout();
   await refreshAll();

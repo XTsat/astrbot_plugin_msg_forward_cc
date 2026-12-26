@@ -7,30 +7,47 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body data-panel-mode="simple">
-    <header class="header">
-      <div class="header-inner">
-        <div class="topbar">
-          <div class="brand">
-            <span class="brand-mark" aria-hidden="true">
-              <img src="./logo.png" alt="" width="34" height="34" />
-            </span>
-            <h1 id="panel-title">跨平台消息转发</h1>
-            <span class="badge" id="status-pill"><span class="dot"></span><span id="status-text">连接中…</span></span>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="brand-row">
+            <div class="brand">
+              <span class="brand-mark" aria-hidden="true">
+                <img src="./logo.png" alt="" width="38" height="38" />
+              </span>
+              <h1 id="panel-title">跨平台消息转发</h1>
+            </div>
+            <button class="icon-btn" id="btn-refresh" type="button" title="刷新" aria-label="刷新">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+            </button>
           </div>
-          <span class="spacer"></span>
-          <button class="ghost" id="btn-refresh" type="button">刷新</button>
+          <span class="badge" id="status-pill"><span class="dot"></span><span id="status-text">连接中…</span></span>
         </div>
         <nav class="tabs" id="tabs" aria-label="面板分区">
-          <button class="on" type="button" data-tab="graph">节点图</button>
-          <button type="button" data-tab="records">转发记录<span class="tab-count" id="tab-records-count"></span></button>
-          <button type="button" data-tab="queue">发送队列<span class="tab-count" id="tab-queue-count"></span></button>
-          <button type="button" data-tab="digest">定时汇总<span class="tab-count" id="tab-digest-count"></span></button>
-          <button type="button" data-tab="settings">全局设置</button>
+          <button class="on" type="button" data-tab="graph">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="6" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="9" r="2.2"/><circle cx="19" cy="16" r="2.2"/><path d="M7.2 6.6 16.8 8.6M7.2 17.4 16.8 16.4"/></svg>
+            <span>节点图</span>
+          </button>
+          <button type="button" data-tab="records">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h16M4 12h16M4 18.5h10"/></svg>
+            <span>转发记录</span><span class="tab-count" id="tab-records-count"></span>
+          </button>
+          <button type="button" data-tab="queue">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h11"/><path d="m17 16 2 2 2-2"/></svg>
+            <span>发送队列</span><span class="tab-count" id="tab-queue-count"></span>
+          </button>
+          <button type="button" data-tab="digest">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>
+            <span>定时汇总</span><span class="tab-count" id="tab-digest-count"></span>
+          </button>
+          <button type="button" data-tab="settings">
+            <svg class="tab-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></svg>
+            <span>全局设置</span>
+          </button>
         </nav>
-      </div>
-    </header>
+      </aside>
 
-    <main class="page" id="page">
+      <main class="page" id="page">
       <section class="stats" id="stats" aria-label="概览"></section>
 
       <!-- ==================== 转发记录 ==================== -->
@@ -343,8 +360,8 @@
           <span>刷新页面或查看插件日志</span>
         </div>
       </section>
-      <div class="page-resizer" id="page-resizer" role="separator" aria-orientation="vertical" title="拖动调整页面宽度（双击恢复默认）"></div>
-    </main>
+      </main>
+    </div>
 
     <div id="toast" aria-live="polite"></div>
 
