@@ -1248,6 +1248,7 @@ input[type="checkbox"] {
 .records-side-title {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: var(--fs-md);
   font-weight: 650;
@@ -1258,6 +1259,13 @@ input[type="checkbox"] {
   color: var(--muted);
   font-size: var(--fs-xs);
   font-weight: 500;
+}
+
+.records-side-note {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  cursor: help;
 }
 
 .records-status-chips {
@@ -2181,6 +2189,47 @@ body[data-chat-side="right"] .chat-bubble {
   min-width: 0;
 }
 
+.record-detail-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.record-detail-head-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.record-detail-route {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.record-route-side {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.record-route-arrow {
+  color: var(--muted);
+  font-weight: 600;
+  flex: 0 0 auto;
+}
+
+.record-msg-types.record-detail-types {
+  margin-left: 0;
+}
+
 .record-msg-meta {
   display: flex;
   align-items: center;
@@ -2411,12 +2460,14 @@ body[data-chat-side="right"] .chat-bubble {
   font-size: var(--fs-xs);
 }
 
-.record-outcome-meta .record-detail {
+.record-outcome-meta .record-detail,
+.record-outcome-head .record-detail {
   margin-left: 0;
   font-size: var(--fs-xs);
 }
 
-.record-outcome-meta .record-detail.is-error {
+.record-outcome-meta .record-detail.is-error,
+.record-outcome-head .record-detail.is-error {
   color: var(--bad);
 }
 

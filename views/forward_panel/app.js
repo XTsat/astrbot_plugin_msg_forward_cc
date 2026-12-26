@@ -958,7 +958,7 @@ function groupRecordsByMessage(rows) {
     .sort((a, b) => b.lastTs - a.lastTs);
 }
 
-function recordOutcomeRow(rec, showRule) {
+function recordOutcomeRow(rec, showRule, showTarget = true) {
   const status = String(rec.status || "");
   const viaText = VIA_TEXT[rec.via] || rec.via || "—";
   const ruleText = [rec.rule_label, rec.rule_name].filter(Boolean).join(" ");
@@ -968,6 +968,23 @@ function recordOutcomeRow(rec, showRule) {
   const detailHtml = rec.detail
     ? `<span class="record-detail${status === "failed" ? " is-error" : ""}">${escapeHtml(rec.detail)}</span>`
     : "";
+  if (!showTarget) {
+    // 单目标记录：目标会话已在详情头部「来源 → 目标」展示，这里不再重复目标会话块
+    return `
+      <li class="record-outcome ${escapeHtml(status)}">
+        ${statusIcon(status)}
+        <div class="record-outcome-main">
+          <div class="record-outcome-head">
+            ${statusBadge(status)}
+            <span class="tag">${escapeHtml(viaText)}</span>
+            ${ruleHtml}
+            ${detailHtml}
+            <span class="spacer"></span>
+            <span class="record-time">${escapeHtml(formatTs(rec.ts))}</span>
+          </div>
+        </div>
+      </li>`;
+  }
   return `
     <li class="record-outcome ${escapeHtml(status)}">
       ${statusIcon(status)}
@@ -1043,20 +1060,29 @@ function recordDetailCard(group) {
   const mediaHtml = group.mediaRecordId && group.media.length
     ? mediaItemsHtml(group.media, { record: group.mediaRecordId })
     : "";
+  const targets = Array.from(new Set(group.records.map((rec) => rec.target).filter(Boolean)));
+  const showOutcomeTarget = targets.length > 1;
   return `
     <article class="record-message msg-card records-detail-card tone-${stats.tone}">
-      <div class="record-msg-head">
-        <div class="record-msg-meta">
+      <div class="record-detail-head">
+        <div class="record-detail-head-top">
           <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
           <span class="record-msg-rules">${rules || '<span class="muted">未匹配规则</span>'}</span>
         </div>
+        <div class="record-detail-route">
+          <span class="record-route-side">
+            <span class="route-side-label">来源</span>
+            ${umoStack([group.source])}
+          </span>
+          <span class="record-route-arrow" aria-hidden="true">→</span>
+          <span class="record-route-side">
+            <span class="route-side-label">目标</span>
+            ${umoStack(targets)}
+          </span>
+        </div>
       </div>
       <div class="record-msg-body">
-        <div class="record-msg-source">
-          <span class="route-side-label">来源</span>
-          ${umoStack([group.source])}
-          ${typeBadges ? `<span class="record-msg-types">${typeBadges}</span>` : ""}
-        </div>
+        ${typeBadges ? `<div class="record-msg-types record-detail-types">${typeBadges}</div>` : ""}
         <div class="record-msg-text">${escapeHtml(group.summary || "（无摘要）")}</div>
         ${mediaHtml}
       </div>
@@ -1066,7 +1092,7 @@ function recordDetailCard(group) {
           <span class="record-results-stat">${escapeHtml(stats.statParts.join(" · "))}</span>
         </div>
         <ul class="record-outcomes">
-          ${group.records.map((rec) => recordOutcomeRow(rec, multiRules)).join("")}
+          ${group.records.map((rec) => recordOutcomeRow(rec, multiRules, showOutcomeTarget)).join("")}
         </ul>
       </div>
     </article>`;
