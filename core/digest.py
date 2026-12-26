@@ -50,7 +50,7 @@ from ..utils.jsonio import load_json, save_json
 from ..utils.media import _prepare_chain_for_media_urls, _prepare_chain_for_queue
 from .forward import _ForwardNodes
 from .serialize import _deserialize_chain, _serialize_chain
-from .tracker import _chain_media, _chain_summary, _track_forward, _track_mark
+from .tracker import _chain_media, _chain_summary, _forward_record_preview, _track_forward, _track_mark
 
 
 def _digest_pool_key(rule_key: str, target: str) -> str:
@@ -207,6 +207,7 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
         )
         _track_forward(
             self, status="failed", via="digest", summary=_chain_summary(chain), media=_chain_media(chain),
+            chat_preview=_forward_record_preview(self, chain),
             source=source_umo, target=target, trace_id=msg_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
             detail="定时汇总池已满（总上限），消息被丢弃",
         )
@@ -242,6 +243,7 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
         )
         _track_forward(
             self, status="failed", via="digest", summary=_chain_summary(chain), media=_chain_media(chain),
+            chat_preview=_forward_record_preview(self, chain),
             source=source_umo, target=target, trace_id=msg_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
             detail="该汇总池已满，消息被丢弃",
         )
@@ -275,6 +277,7 @@ def _digest_enqueue(self, target: str, chain: list, header_text: str, *,
     })
     _track_forward(
         self, status="pooled", via="digest", summary=_chain_summary(chain), media=_chain_media(chain),
+        chat_preview=_forward_record_preview(self, chain),
         source=source_umo, target=target, trace_id=msg_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
         key=f"d:{uid}",
     )
@@ -1154,6 +1157,7 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
                 self, key=f"d:{item_uid}" if item_uid else "",
                 status="sent" if ok else "failed", via="digest",
                 summary=_chain_summary(it.get("chain") or []), media=_chain_media(it.get("chain") or []),
+                chat_preview=_forward_record_preview(self, it.get("chain") or []),
                 source=str(it.get("source_umo") or ""), target=target,
                 trace_id=str(it.get("msg_id") or ""),
                 rule_key=str(pool.get("rule_key") or ""),
@@ -1202,6 +1206,7 @@ async def _digest_send_individually(self, pool: dict, items: list, *,
             self, key=f"d:{item_uid}" if item_uid else "",
             status="sent" if ok else "failed", via="digest",
             summary=_chain_summary(it.get("chain") or []), media=_chain_media(it.get("chain") or []),
+            chat_preview=_forward_record_preview(self, it.get("chain") or []),
             source=str(it.get("source_umo") or ""), target=target,
             trace_id=str(it.get("msg_id") or ""),
             rule_key=str(pool.get("rule_key") or ""),

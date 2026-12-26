@@ -1041,6 +1041,32 @@ function recordTypeBadges(keys) {
   }).join("");
 }
 
+function recordChatPreviewHtml(preview) {
+  const nodes = preview && Array.isArray(preview.nodes) ? preview.nodes : [];
+  if (nodes.length === 0) return "";
+  const nodeHtml = nodes.map((node) => `
+    <div class="record-chat-node">
+      <span class="record-chat-sender">${escapeHtml(node.name || "未知发送者")}</span>
+      <span class="record-chat-text">${escapeHtml(node.text || "（无内容）")}</span>
+    </div>`).join("");
+  return `
+    <div class="record-chat-preview">
+      <div class="record-chat-preview-head">
+        <span>聊天记录内容 · ${nodes.length} 条</span>
+        ${preview.truncated ? `<span class="record-chat-note">仅显示前 ${nodes.length} 条</span>` : ""}
+      </div>
+      <div class="record-chat-preview-list">${nodeHtml}</div>
+    </div>`;
+}
+
+function recordChatPreviewFields(rec) {
+  const previewHtml = recordChatPreviewHtml(rec && rec.forward_preview);
+  const summary = String((rec && rec.summary) || "（无摘要）");
+  const onlyChatSummary = Boolean(previewHtml)
+    && /^(?:聊天记录[：:]\s*)?\[?聊天记录\]?$/.test(summary.trim());
+  return { previewHtml, summary, onlyChatSummary };
+}
+
 function groupRecordsForDisplay(rows) {
   if (!state.recordMergePools) return groupRecordsByMessage(rows);
   const pendingByPool = new Map();
@@ -1277,6 +1303,7 @@ function recordPoolDetailCard(group) {
       ? mediaItemsHtml(rec.media, { record: rec.id })
       : "";
     const sourceName = umoDisplayName(rec.source) || rec.source || "未知来源";
+    const chatFields = recordChatPreviewFields(rec);
     return `
       <div class="record-pool-item">
         <div class="record-pool-item-head">
@@ -1284,7 +1311,8 @@ function recordPoolDetailCard(group) {
           <span class="record-pool-source">${escapeHtml(sourceName)}</span>
           ${typeBadges ? `<span class="record-msg-types">${typeBadges}</span>` : ""}
         </div>
-        <div class="record-msg-text">${escapeHtml(rec.summary || "（无摘要）")}</div>
+        ${chatFields.onlyChatSummary ? "" : `<div class="record-msg-text">${escapeHtml(chatFields.summary)}</div>`}
+        ${chatFields.previewHtml}
         ${mediaHtml}
       </div>`;
   }).join("");
@@ -1350,6 +1378,9 @@ function recordDetailCard(group) {
     : "";
   const targets = Array.from(new Set(group.records.map((rec) => rec.target).filter(Boolean)));
   const showOutcomeTarget = targets.length > 1;
+  const chatPreview = (group.records.find((rec) => rec && rec.forward_preview
+    && Array.isArray(rec.forward_preview.nodes) && rec.forward_preview.nodes.length) || {}).forward_preview || null;
+  const chatFields = recordChatPreviewFields({ summary: group.summary, forward_preview: chatPreview });
   return `
     <article class="record-message msg-card records-detail-card tone-${stats.tone}">
       <div class="record-detail-head">
@@ -1371,7 +1402,8 @@ function recordDetailCard(group) {
       </div>
       <div class="record-msg-body">
         ${typeBadges ? `<div class="record-msg-types record-detail-types">${typeBadges}</div>` : ""}
-        <div class="record-msg-text">${escapeHtml(group.summary || "（无摘要）")}</div>
+        ${chatFields.onlyChatSummary ? "" : `<div class="record-msg-text">${escapeHtml(chatFields.summary)}</div>`}
+        ${chatFields.previewHtml}
         ${mediaHtml}
       </div>
       <div class="record-msg-results">

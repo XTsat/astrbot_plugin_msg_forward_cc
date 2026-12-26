@@ -211,6 +211,75 @@ def _chain_media(chain, out: list[dict] | None = None, limit: int = 8) -> list[d
     return out
 
 
+_TRACK_FORWARD_PREVIEW_NODES = 30
+_TRACK_FORWARD_PREVIEW_TEXT = 500
+
+
+def _preview_node_text(components) -> str:
+    """把一条聊天记录节点里的组件压成一行可读文本（文字 + 媒体占位）。"""
+    parts: list[str] = []
+    for comp in components or ():
+        if isinstance(comp, Plain):
+            text = " ".join(str(getattr(comp, "text", "") or "").split())
+            if text:
+                parts.append(text)
+        elif isinstance(comp, File):
+            name = str(getattr(comp, "name", "") or "").strip()
+            parts.append(f"[文件:{name}]" if name else "[文件]")
+        else:
+            parts.append(_component_summary(comp))
+    text = " ".join(parts)
+    if len(text) > _TRACK_FORWARD_PREVIEW_TEXT:
+        text = text[:_TRACK_FORWARD_PREVIEW_TEXT] + "…"
+    return text
+
+
+def _chain_forward_preview(chain) -> dict | None:
+    """提取聊天记录内部节点（发送者 + 文本摘要），供转发记录详情展开查看。"""
+    nodes: list[dict] = []
+    truncated = False
+
+    def add_nodes(items) -> None:
+        nonlocal truncated
+        for node in items or ():
+            if not isinstance(node, Node):
+                continue
+            if len(nodes) >= _TRACK_FORWARD_PREVIEW_NODES:
+                truncated = True
+                return
+            name = str(getattr(node, "name", "") or "").strip()
+            if not name:
+                name = str(getattr(node, "uin", "") or "").strip() or "未知发送者"
+            nodes.append({
+                "name": name[:60],
+                "text": _preview_node_text(getattr(node, "content", None)),
+            })
+
+    def visit(components) -> None:
+        nonlocal truncated
+        for comp in components or ():
+            if truncated:
+                return
+            if isinstance(comp, Nodes):
+                add_nodes(getattr(comp, "nodes", None))
+            elif isinstance(comp, Node):
+                add_nodes([comp])
+            elif isinstance(comp, (list, tuple)):
+                visit(comp)
+
+    visit(chain)
+    if not nodes:
+        return None
+    return {"nodes": nodes, "truncated": truncated}
+
+
+def _forward_record_preview(self, chain) -> dict | None:
+    """按全局设置决定是否提取聊天记录内部预览（record_chat_preview，默认开启）。"""
+    if not self._conf_bool("record_chat_preview", True):
+        return None
+    return _chain_forward_preview(chain)
+
+
 def _normalize_media(media) -> list[dict]:
     """把媒体线索归一化成可 JSON 序列化的字典列表（去掉空项 / 未知字段）。"""
     out: list[dict] = []
@@ -250,7 +319,7 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
                    source: str = "", target: str = "", trace_id: str = "",
                    rule_key: str = "", rule_label: str = "", rule_name: str = "",
                    detail: str = "", key: str = "", digest_batch: str = "",
-                   media=None) -> dict:
+                   media=None, chat_preview: dict | None = None) -> dict:
     """记一条转发事件并返回记录；带 key 时同一条消息的状态原地更新。
 
     状态取 queued（已入队）/ pooled（已入汇总池）/ sent（已发送）/ failed（失败）；
@@ -286,6 +355,8 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
             record["rule_name"] = rule_name
         if digest_batch:
             record["digest_batch"] = digest_batch
+        if chat_preview:
+            record["forward_preview"] = chat_preview
         record["detail"] = str(detail or "")
         if media_items:
             record["media"] = media_items
@@ -313,6 +384,8 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
         "digest_batch": digest_batch,
         "media": media_items,
     }
+    if chat_preview:
+        record["forward_preview"] = chat_preview
     records = state["records"]
     records.append(record)
     if key:

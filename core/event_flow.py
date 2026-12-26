@@ -9,7 +9,7 @@ from .chain import _at_passthrough_platforms, _sanitize_at_chain_for_target, _sa
 from .forward import _chain_has_media, _expand_forward_components, _is_single_forward_chain, _native_forward_message_id
 from .content import _content_types_for, _digest_chain_for_types, _digest_types_for, _filter_chain_by_types, _should_attach_header
 from .queue import _is_send_timeout, _send_with_timeout_retry
-from .tracker import _chain_media, _chain_summary, _track_forward
+from .tracker import _chain_media, _chain_summary, _forward_record_preview, _track_forward
 from ..utils.media import _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_queue
 
 
@@ -272,6 +272,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                         _track_forward(
                             self, status="sent", via="native",
                             summary=_chain_summary(sanitized_chain), media=_chain_media(sanitized_chain),
+                            chat_preview=_forward_record_preview(self, sanitized_chain),
                             source=source_umo, target=target, rule_label=f"#{rid}",
                             rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                         )
@@ -419,6 +420,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     _track_forward(
                         self, status="sent", via="direct",
                         summary=_chain_summary(new_chain), media=_chain_media(new_chain),
+                        chat_preview=_forward_record_preview(self, new_chain),
                         source=source_umo, target=target, rule_label=f"#{rid}",
                         rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                     )
@@ -427,6 +429,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                     _track_forward(
                         self, status="failed", via="direct",
                         summary=_chain_summary(new_chain), media=_chain_media(new_chain),
+                        chat_preview=_forward_record_preview(self, new_chain),
                         source=source_umo, target=target, rule_label=f"#{rid}",
                         rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                         detail=f"不合法的 session 字符串: {e}",
@@ -447,6 +450,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             _track_forward(
                                 self, status="sent", via="direct",
                                 summary=_chain_summary(new_chain), media=_chain_media(new_chain),
+                                chat_preview=_forward_record_preview(self, new_chain),
                                 source=source_umo, target=target, rule_label=f"#{rid}",
                                 rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                             )
@@ -472,6 +476,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                             _track_forward(
                                 self, status="sent", via="direct",
                                 summary=_chain_summary(fallback_out), media=_chain_media(fallback_out),
+                                chat_preview=_forward_record_preview(self, fallback_out),
                                 source=source_umo, target=target, rule_label=f"#{rid}",
                                 rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                             )
@@ -488,6 +493,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                     _track_forward(
                                         self, status="sent", via="direct",
                                         summary=_chain_summary(fb_chain), media=_chain_media(fb_chain),
+                                        chat_preview=_forward_record_preview(self, fb_chain),
                                         source=source_umo, target=target, rule_label=f"#{rid}",
                                         rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                                     )
@@ -496,6 +502,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                     _track_forward(
                                         self, status="failed", via="direct",
                                         summary=_chain_summary(new_chain), media=_chain_media(new_chain),
+                                        chat_preview=_forward_record_preview(self, new_chain),
                                         source=source_umo, target=target, rule_label=f"#{rid}",
                                         rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                                         detail=f"发送失败: {e3}",
@@ -505,6 +512,7 @@ async def _forward_event(self, event: AstrMessageEvent, source_umo: str,
                                 _track_forward(
                                     self, status="failed", via="direct",
                                     summary=_chain_summary(new_chain), media=_chain_media(new_chain),
+                                    chat_preview=_forward_record_preview(self, new_chain),
                                     source=source_umo, target=target, rule_label=f"#{rid}",
                                     rule_name=str(rule.get("remark") or "").strip(), rule_key=rule_key, trace_id=digest_msg_id,
                                     detail=f"发送失败: {e2}",

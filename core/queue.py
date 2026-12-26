@@ -14,7 +14,14 @@ from ..domain.constants import (
     _SEND_TIMEOUT_RETRY_DELAY,
 )
 from .serialize import _deserialize_chain, _serialize_chain
-from .tracker import _chain_media, _chain_summary, _rule_label_for_key, _track_forward, _track_mark
+from .tracker import (
+    _chain_media,
+    _chain_summary,
+    _forward_record_preview,
+    _rule_label_for_key,
+    _track_forward,
+    _track_mark,
+)
 from .forward import _expand_forward_components, _native_forward_message_id, _onebot_bot_of
 from ..utils.media import _get_media_cache_dir, _local_media_path_of, _prepare_chain_fallback, _prepare_chain_for_forward, _prepare_chain_for_media_urls
 from .chain import _sanitize_at_chain_for_target, _textify_at_chain
@@ -647,6 +654,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
         _track_forward(
             self, status="failed", via="queue",
             summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain), media=_chain_media(getattr(result, "chain", None) or sanitized_chain),
+            chat_preview=_forward_record_preview(self, getattr(result, "chain", None) or sanitized_chain),
             source=source_umo, target=target, trace_id=trace_id, rule_key=rule_key, rule_label=rule_label, rule_name=rule_name,
             detail="发送队列已满（总上限），消息被丢弃",
         )
@@ -663,6 +671,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
             _track_forward(
                 self, status="failed", via="queue",
                 summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain), media=_chain_media(getattr(result, "chain", None) or sanitized_chain),
+                chat_preview=_forward_record_preview(self, getattr(result, "chain", None) or sanitized_chain),
                 source=source_umo, target=target, rule_label=rule_label,
                 rule_name=rule_name, detail="该规则队列已满，消息被丢弃",
             )
@@ -729,6 +738,7 @@ def _enqueue_send(self, target: str, result: MessageEventResult, interval: int,
     _track_forward(
         self, status="queued", via="queue",
         summary=_chain_summary(getattr(result, "chain", None) or sanitized_chain), media=_chain_media(getattr(result, "chain", None) or sanitized_chain),
+        chat_preview=_forward_record_preview(self, getattr(result, "chain", None) or sanitized_chain),
         source=source_umo, target=target, trace_id=trace_id, rule_key=rule_key, rule_label=label, rule_name=name,
         key=f"q:{uid}",
     )
@@ -1134,6 +1144,7 @@ def _queue_reconcile_buckets(self) -> tuple[int, int]:
                 _track_forward(
                     self, key=f"q:{uid}", status="queued", via="queue",
                     summary=_chain_summary(chain), media=_chain_media(chain),
+                    chat_preview=_forward_record_preview(self, chain),
                     source=str(new_item.get("source_umo") or ""), target=target,
                     trace_id=str(new_item.get("trace_id") or ""),
                     rule_key=new_key, rule_label=new_label, rule_name=new_rule_name,
@@ -1489,6 +1500,7 @@ async def _send_queued_item(self, item: dict):
             target=target, trace_id=track_trace_id, rule_key=track_rule_key,
             rule_label=rule_label, rule_name=rule_name, detail=detail,
             key=track_key, media=media_items,
+            chat_preview=_forward_record_preview(self, track_chain),
         )
 
     # 原生转发快路径（配置 forward_native_relay）：入队时若记下了协议端实例与源

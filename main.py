@@ -1633,6 +1633,7 @@ class MsgForward(star.Star):
         "digest_forward_nickname": ("queue", "digest_settings", "digest_appearance", "digest_forward_nickname"),
         "digest_forward_uin": ("queue", "digest_settings", "digest_appearance", "digest_forward_uin"),
         "digest_preserve_forward": ("queue", "digest_settings", "digest_preserve_forward"),
+        "record_chat_preview": ("enhance", "record_chat_preview"),
         "download_media_before_send": ("enhance", "download_media_before_send"),
         "at_nickname_lookup": ("enhance", "at_nickname_lookup"),
         "at_nickname_lookup_cache_ttl": ("enhance", "at_nickname_lookup_cache_ttl"),

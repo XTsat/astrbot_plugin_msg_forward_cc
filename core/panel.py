@@ -242,6 +242,9 @@ _GLOBAL_SETTINGS_FIELDS: list[dict] = [
      "label": "合并记录统一 QQ 号", "default": "",
      "hint": "决定头像；留空=保留原发送者；填 default/0 用默认头像。"},
 
+    {"key": "record_chat_preview", "group": "媒体与增强", "type": "bool",
+     "label": "转发记录展开聊天记录内容", "default": True,
+     "hint": "开启后，转发记录会保存聊天记录内部的消息摘要（发送者 + 文字 / 媒体占位），右侧详情可直接展开查看；只多占一点 records.json 空间，不额外保存媒体文件。关闭后只显示 [聊天记录] 摘要。"},
     {"key": "download_media_before_send", "group": "媒体与增强", "type": "bool",
      "label": "发送媒体前先下载到本地", "default": False,
      "hint": "跨设备转发提示找不到文件时再启用。"},
