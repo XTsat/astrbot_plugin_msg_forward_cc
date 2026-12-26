@@ -431,6 +431,38 @@ function contactRowHtml(key, active, avatar, name, sub, meta, title) {
     </li>`;
 }
 
+function chatScrollKey(list) {
+  if (!list) return "";
+  if (list.dataset.ruleKey) return `rule:${list.dataset.ruleKey}`;
+  if (list.dataset.poolKey) return `pool:${list.dataset.poolKey}`;
+  const conversation = list.closest ? list.closest(".chat-conversation") : null;
+  if (conversation && conversation.dataset.ruleKey) return `rule:${conversation.dataset.ruleKey}`;
+  return "";
+}
+
+function captureChatScroll(root) {
+  if (!root) return null;
+  const list = root.querySelector(".chat-conversation .chat-list");
+  const contacts = root.querySelector(".chat-contact-list");
+  if (!list && !contacts) return null;
+  return {
+    key: chatScrollKey(list),
+    listTop: list ? list.scrollTop : 0,
+    listAtBottom: list ? list.scrollHeight - list.clientHeight - list.scrollTop <= 4 : false,
+    contactsTop: contacts ? contacts.scrollTop : 0,
+  };
+}
+
+function restoreChatScroll(root, snapshot) {
+  if (!root || !snapshot) return;
+  const list = root.querySelector(".chat-conversation .chat-list");
+  if (list && chatScrollKey(list) === snapshot.key) {
+    list.scrollTop = snapshot.listAtBottom ? list.scrollHeight : snapshot.listTop;
+  }
+  const contacts = root.querySelector(".chat-contact-list");
+  if (contacts) contacts.scrollTop = snapshot.contactsTop;
+}
+
 /* ---- 自定义确认 / 输入弹窗 ---- */
 
 function openModal({ title, desc, value = "", withInput = false, confirmText = "确定" }) {
@@ -1510,6 +1542,7 @@ function renderQueue() {
   }).join("");
   const activeInfo = groupInfo(activeGroup);
   const activeInterval = intervalOf(activeGroup);
+  const scrollSnapshot = captureChatScroll(els.queueEntries);
   els.queueEntries.innerHTML = `
     <div class="chat-shell">
       <aside class="chat-contacts">
@@ -1552,6 +1585,7 @@ function renderQueue() {
         </div>
       </section>
     </div>`;
+  restoreChatScroll(els.queueEntries, scrollSnapshot);
   observeRecordMedia(els.queueEntries);
 }
 
@@ -1658,6 +1692,7 @@ function renderDigest() {
          ${activeItems.map((item) => poolItemRow(activePool, item)).join("")}
        </ul>`
     : `<div class="chat-conv-empty">这个汇总池暂时没有消息</div>`;
+  const scrollSnapshot = captureChatScroll(els.digestPools);
   els.digestPools.innerHTML = `
     <div class="chat-shell">
       <aside class="chat-contacts">
@@ -1699,6 +1734,7 @@ function renderDigest() {
         </div>
       </section>
     </div>`;
+  restoreChatScroll(els.digestPools, scrollSnapshot);
   observeRecordMedia(els.digestPools);
 }
 
