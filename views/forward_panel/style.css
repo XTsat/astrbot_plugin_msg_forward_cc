@@ -598,7 +598,6 @@ input[type="checkbox"] {
   justify-content: space-between;
   gap: var(--sp-3);
   padding: 10px 16px;
-  background: linear-gradient(180deg, var(--panel-2), var(--panel));
 }
 
 .config-panel-heading {
