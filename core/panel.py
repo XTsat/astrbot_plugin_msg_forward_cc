@@ -590,7 +590,7 @@ _RECORD_LAYOUT_ALIASES = {"compact": "grid", "masonry-compact": "masonry"}
 
 
 def _panel_ui_load(self) -> dict:
-    """读面板界面偏好（拖动后的页面宽度 shell_width、转发记录排列方式）。"""
+    """读面板界面偏好（页面宽度 shell_width、转发记录排列方式、消息气泡靠左 / 靠右）。"""
     path = getattr(self, "panel_ui_file", None)
     if path is None:
         return {}
@@ -622,6 +622,9 @@ def _panel_ui_load(self) -> dict:
         out["records_compact"] = compact
     elif legacy_compact:
         out["records_compact"] = True
+    chat_side = str(data.get("chat_side") or "").strip().lower()
+    if chat_side in ("left", "right"):
+        out["chat_side"] = chat_side
     return out
 
 
@@ -658,6 +661,11 @@ def _act_ui_prefs_update(self, body: dict) -> str:
         prefs["records_layout"] = layout
     if "records_compact" in body:
         prefs["records_compact"] = bool(body.get("records_compact"))
+    if "chat_side" in body:
+        side = str(body.get("chat_side") or "").strip().lower()
+        if side not in ("left", "right"):
+            raise PanelActionError("消息气泡方向不合法")
+        prefs["chat_side"] = side
     if not prefs:
         raise PanelActionError("缺少面板偏好")
     _panel_ui_save(self, prefs)

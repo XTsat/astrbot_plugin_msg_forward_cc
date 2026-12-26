@@ -319,7 +319,13 @@
           <span class="spacer"></span>
           <button class="ghost danger" id="btn-queue-clear" type="button">清空积压</button>
         </div>
-        <h3 class="section-title">待发消息</h3>
+        <div class="section-bar">
+          <h3 class="section-title">待发消息</h3>
+          <button class="chat-side-btn" type="button" data-chat-side-toggle aria-pressed="false" title="切换消息气泡靠左 / 靠右">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h13M7 7l3-3M7 7l3 3M17 17H4M17 17l-3-3M17 17l-3 3"/></svg>
+            <span class="chat-side-label">气泡靠左</span>
+          </button>
+        </div>
         <ul class="item-list" id="queue-entries"></ul>
         <div class="empty" id="queue-empty" hidden>
           <div class="empty-icon" aria-hidden="true">✓</div>
@@ -336,7 +342,13 @@
           <span class="spacer"></span>
           <button class="ghost danger" id="btn-digest-clear" type="button">清空汇总池</button>
         </div>
-        <h3 class="section-title">汇总池</h3>
+        <div class="section-bar">
+          <h3 class="section-title">汇总池</h3>
+          <button class="chat-side-btn" type="button" data-chat-side-toggle aria-pressed="false" title="切换消息气泡靠左 / 靠右">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h13M7 7l3-3M7 7l3 3M17 17H4M17 17l-3-3M17 17l-3 3"/></svg>
+            <span class="chat-side-label">气泡靠左</span>
+          </button>
+        </div>
         <ul class="item-list" id="digest-pools"></ul>
         <div class="empty" id="digest-empty" hidden>
           <div class="empty-icon" aria-hidden="true">◷</div>

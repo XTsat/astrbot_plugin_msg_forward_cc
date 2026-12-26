@@ -1036,6 +1036,49 @@ input[type="checkbox"] {
   letter-spacing: 0.04em;
 }
 
+.section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin: var(--sp-1) 0 calc(var(--sp-3) * -1);
+  min-width: 0;
+}
+
+.section-bar .section-title {
+  margin: 0;
+}
+
+.chat-side-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.chat-side-btn:hover {
+  background: var(--panel-2);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.chat-side-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-line);
+  color: var(--accent);
+}
+
+.chat-side-btn svg {
+  display: block;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -1381,10 +1424,6 @@ input[type="checkbox"] {
   cursor: grabbing;
 }
 
-.queue-item.outgoing {
-  flex-direction: row-reverse;
-}
-
 .chat-avatar {
   display: inline-flex;
   align-items: center;
@@ -1415,14 +1454,7 @@ input[type="checkbox"] {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.chat-row.incoming .chat-body {
   align-items: flex-start;
-}
-
-.chat-row.outgoing .chat-body {
-  align-items: flex-end;
 }
 
 .chat-meta {
@@ -1434,14 +1466,7 @@ input[type="checkbox"] {
   min-height: 24px;
   color: var(--muted);
   font-size: var(--fs-xs);
-}
-
-.chat-row.incoming .chat-meta {
   justify-content: flex-start;
-}
-
-.chat-row.outgoing .chat-meta {
-  justify-content: flex-end;
 }
 
 .chat-sender {
@@ -1469,9 +1494,25 @@ input[type="checkbox"] {
 }
 
 .chat-row.outgoing .chat-bubble {
-  border-radius: 14px 4px 14px 14px;
   background: var(--accent-soft);
   border-color: var(--accent-soft-line);
+}
+
+body[data-chat-side="right"] .queue-item,
+body[data-chat-side="right"] .pool-item {
+  flex-direction: row-reverse;
+}
+
+body[data-chat-side="right"] .chat-body {
+  align-items: flex-end;
+}
+
+body[data-chat-side="right"] .chat-meta {
+  justify-content: flex-end;
+}
+
+body[data-chat-side="right"] .chat-bubble {
+  border-radius: 14px 4px 14px 14px;
 }
 
 .chat-target {

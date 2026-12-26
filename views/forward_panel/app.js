@@ -53,6 +53,8 @@ const state = {
   recordLayout: "masonry",
   recordCompact: false,
   recordLayoutLoaded: false,
+  chatSide: "left",
+  chatSideLoaded: false,
   masonryFrame: null,
   umoPickerTarget: "",
   umoPickerUmos: [],
@@ -453,6 +455,12 @@ async function loadState(options = {}) {
       }
       state.recordLayoutLoaded = true;
       applyRecordLayout();
+    }
+    if (!state.chatSideLoaded) {
+      const savedSide = data.ui && data.ui.chat_side;
+      if (savedSide === "left" || savedSide === "right") state.chatSide = savedSide;
+      state.chatSideLoaded = true;
+      applyChatSide();
     }
     updateStatusPill();
     renderState();
@@ -1025,6 +1033,18 @@ function applyRecordLayout() {
   if (els.recordCompactToggle) {
     els.recordCompactToggle.classList.toggle("on", Boolean(state.recordCompact));
     els.recordCompactToggle.setAttribute("aria-pressed", state.recordCompact ? "true" : "false");
+  }
+}
+
+function applyChatSide() {
+  const side = state.chatSide === "right" ? "right" : "left";
+  state.chatSide = side;
+  document.body.dataset.chatSide = side;
+  const label = side === "right" ? "气泡靠右" : "气泡靠左";
+  for (const button of document.querySelectorAll("[data-chat-side-toggle]")) {
+    button.setAttribute("aria-pressed", side === "right" ? "true" : "false");
+    const text = button.querySelector(".chat-side-label");
+    if (text) text.textContent = label;
   }
 }
 
@@ -2748,6 +2768,14 @@ function bindEvents() {
     if (button) switchTab(button.dataset.tab);
   });
   bindStatCards();
+  for (const button of document.querySelectorAll("[data-chat-side-toggle]")) {
+    button.addEventListener("click", () => {
+      state.chatSide = state.chatSide === "right" ? "left" : "right";
+      applyChatSide();
+      apiPost("panel/action", { action: "ui_prefs_update", chat_side: state.chatSide })
+        .catch(() => {});
+    });
+  }
 
   els.panelModeSwitch.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-mode]");
