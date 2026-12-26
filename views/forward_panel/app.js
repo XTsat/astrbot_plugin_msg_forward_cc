@@ -74,6 +74,7 @@ const state = {
   graphEditMode: "direct",
   graphDrag: null,
   graphPan: null,
+  dragActive: false,
   mediaObservers: new Map(),
   recordSignature: "",
   recordActiveKey: null,
@@ -594,7 +595,7 @@ async function refreshAll(options = {}) {
 function startPolling() {
   stopPolling();
   state.timer = setInterval(() => {
-    if (document.hidden || state.busy || state.graphDrag || state.graphPan) return;
+    if (document.hidden || state.busy || state.graphDrag || state.graphPan || state.dragActive) return;
     loadState({ silent: true });
     if (state.tab === "records") loadRecords({ silent: true });
   }, POLL_INTERVAL_MS);
@@ -2968,6 +2969,7 @@ function setupDragSort(container, options) {
     dragging = itemEl;
     draggingGroup = group ? itemEl.closest(group) : container;
     dropped = false;
+    state.dragActive = true;
     itemEl.classList.add("is-dragging");
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = "move";
@@ -2983,10 +2985,15 @@ function setupDragSort(container, options) {
     if (!dragging) return;
     const scope = draggingGroup || container;
     const target = event.target.closest ? event.target.closest(item) : null;
-    if (!target || target === dragging || !scope.contains(target)) return;
-    if (group && target.closest(group) !== scope) return;
+    if (target) {
+      if (!scope.contains(target)) return;
+      if (group && target.closest(group) !== scope) return;
+    } else if (!scope.contains(event.target)) {
+      return;
+    }
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    if (!target || target === dragging) return;
     const rect = target.getBoundingClientRect();
     if (event.clientY > rect.top + rect.height / 2) target.after(dragging);
     else target.before(dragging);
@@ -3005,6 +3012,7 @@ function setupDragSort(container, options) {
     dragging.classList.remove("is-dragging");
     dragging = null;
     draggingGroup = null;
+    state.dragActive = false;
     if (order.length && typeof onReorder === "function") onReorder(order, groupEl);
     void dragged;
   });
@@ -3014,6 +3022,7 @@ function setupDragSort(container, options) {
     dragging.classList.remove("is-dragging");
     dragging = null;
     draggingGroup = null;
+    state.dragActive = false;
     if (!dropped && typeof onCancel === "function") onCancel();
   });
 }
