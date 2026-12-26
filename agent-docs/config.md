@@ -149,7 +149,7 @@
 | 配置项 | key | 类型/默认 | 说明 |
 |------|------|------|------|
 | 默认隐藏来源信息头 | `default_hide_header` | bool, false | 新建规则默认隐藏来源头 |
-| 来源信息头模板 | `header_template` | text | 变量 `{sender_name}` 发送者昵称、`{sender_id}` 发送者 ID、`{platform}` 平台名称、`{msg_type}` 消息类型（群聊 / 私聊）、`{conversation_id}` 会话 ID；留空用默认格式 |
+| 来源信息头模板 | `header_template` | text | 变量 `{sender_name}` 发送者昵称、`{sender_id}` 发送者 ID、`{platform}` 平台名称、`{msg_type}` 消息类型（群组 / 私聊）、`{conversation_id}` 会话 ID、`{time}` 发送时间（HH:MM）；默认填入内置格式，可直接修改，留空同样回退内置格式 |
 | 消息过滤模式 | `filter_mode` | string, off | off / blacklist / whitelist |
 | 全局过滤规则列表（每行一条） | `filter_patterns` | text | `regex:` 前缀=正则，其余=关键词（不区分大小写） |
 | 用户黑白名单模式 | `sender_filter_mode` | string, off | off / blacklist / whitelist；按消息发送者 UID 过滤，名单为空时不生效 |
@@ -166,7 +166,7 @@
 | 默认定时汇总周期（分钟） | `default_digest_interval_minutes` | int, 0 | 规则未显式设置 `digest_interval_minutes` 时继承；0=关闭定时汇总 |
 | 定时汇总合并门槛（条） | `digest_merge_min_count` | int, 2 | 攒下的条数达到该值才合并成一条聊天记录；少于该值逐条单独发；1=总是合并 |
 | 汇总提示怎么显示 | `digest_summary_mode` | string, inside | inside=「📦 定时汇总 · …」作为记录内第一个节点，不额外发消息（默认）；separate=单独先发一条；off=不显示 |
-| 汇总提示的自定义文案 | `digest_header_template` | string, 空 | 聊天记录里第一行汇总提示的模板，支持 `{window}`（周期，如「近 30 分钟」）/ `{count}` 条数 / `{rule}` 规则名 / `{sources}` 来源会话 / `{part}` 分批序号，字面量 `\n` 换行；空=用内置「📦 定时汇总 · …」；`off` / `-`=不加这一行（等同 `digest_summary_mode=off`） |
+| 汇总提示的自定义文案 | `digest_header_template` | string, 空 | 聊天记录里第一行汇总提示的模板，支持 `{window}`（周期，如「近 30 分钟」）/ `{count}` 条数 / `{rule}` 规则名 / `{sources}` 来源会话 / `{part}` 分批序号，字面量 `\n` 换行；默认填入内置格式，可直接修改；空=用内置「📦 定时汇总 · …」；`off` / `-`=不加这一行（等同 `digest_summary_mode=off`） |
 | 合并记录卡片顶部标题 | `digest_forward_source` | string, 空 | 传协议端 `source`，即合并出的聊天记录卡片内部顶部标题；空=不传、协议端默认「群聊的聊天记录」 |
 | 合并记录外部文案 | `digest_forward_prompt` | string, 空 | 传协议端 `prompt`，即这条聊天记录在会话里「外面」显示的那行文案；空=不传、协议端默认「[聊天记录]」 |
 | 合并记录里统一的昵称 | `digest_forward_nickname` | string, 空 | 合并记录中所有节点（含汇总头）都显示成该昵称；空=保留原发送者昵称 |

@@ -129,13 +129,21 @@ def _rule_tristate_raw(rule: dict, key: str) -> str:
 
 # ----- 全局设置页：可编辑的全局配置项 -----
 # type: bool / int / select / text / content_types / lines
+_DEFAULT_HEADER_TEMPLATE = (
+    "[转发] {sender_name} ({sender_id})\n"
+    "来自 {platform} 的 {msg_type}（ID: {conversation_id}）消息"
+)
+_DEFAULT_DIGEST_HEADER_TEMPLATE = (
+    "📦 定时汇总 · {window} · {count} 条消息\n"
+    "来源：{sources}"
+)
 _GLOBAL_SETTINGS_FIELDS: list[dict] = [
     {"key": "default_hide_header", "group": "基础设置", "type": "bool",
      "label": "新建规则默认隐藏来源信息头", "default": False,
      "hint": "只影响之后新建的规则；已有规则可在节点编辑面板单独设置。"},
     {"key": "header_template", "group": "基础设置", "type": "text", "wide": True,
-     "label": "来源信息头模板", "default": "",
-     "hint": "可用变量：{sender_name}（发送者昵称）、{sender_id}（发送者 ID）、{platform}（平台名称）、{msg_type}（消息类型：群聊 / 私聊）、{conversation_id}（会话 ID）；留空用默认格式。"},
+     "label": "来源信息头模板", "default": "", "default_template": _DEFAULT_HEADER_TEMPLATE,
+     "hint": "可用变量：{sender_name}（发送者昵称）、{sender_id}（发送者 ID）、{platform}（平台名称）、{msg_type}（消息类型：群组 / 私聊）、{conversation_id}（会话 ID）、{time}（发送时间，如 12:30）；默认填入内置格式，可直接修改，留空同样回退内置格式。"},
     {"key": "default_content_types", "group": "基础设置", "type": "content_types",
      "label": "默认转发的内容类型", "default": ["plain", "image", "face", "record", "video", "file", "at", "forward", "other"],
      "hint": "新建规则默认转发的内容类型；指令消息默认不转发，需要时勾「指令」。"},
@@ -219,8 +227,8 @@ _GLOBAL_SETTINGS_FIELDS: list[dict] = [
      "label": "汇总时保留原有聊天记录（全局默认）", "default": False,
      "hint": "开启后攒下的聊天记录单独原样发；每条规则可单独覆盖。"},
     {"key": "digest_header_template", "group": "合并记录外观", "type": "text", "wide": True,
-     "label": "汇总提示自定义文案", "default": "",
-     "hint": "可用变量：{window}（时间范围，如「近 30 分钟」）、{count}（条数）、{rule}（规则名，内置文案不带规则名，需要时才写）、{sources}（来源会话）、{part}（分批序号，如「第 1/2 部分」）；填 off / - 则不加这一行。"},
+     "label": "汇总提示自定义文案", "default": "", "default_template": _DEFAULT_DIGEST_HEADER_TEMPLATE,
+     "hint": "可用变量：{window}（时间范围，如「近 30 分钟」）、{count}（条数）、{rule}（规则名，内置文案不带规则名，需要时才写）、{sources}（来源会话）、{part}（分批序号，如「第 1/2 部分」）；默认填入内置格式，可直接修改；留空用内置文案，填 off / - 则不加这一行。"},
     {"key": "digest_forward_source", "group": "合并记录外观", "type": "text",
      "label": "合并记录卡片顶部标题", "default": "",
      "hint": "留空=协议端默认（群聊的聊天记录）。"},
@@ -296,6 +304,9 @@ def _settings_field_meta(self, field: dict) -> dict:
     if field["type"] == "select":
         meta["options"] = list(field.get("options") or [])
         meta["labels"] = list(field.get("labels") or field.get("options") or [])
+    default_template = str(field.get("default_template") or "")
+    if default_template:
+        meta["default_template"] = default_template
     return meta
 
 
@@ -1457,6 +1468,80 @@ def _act_records_clear(self, body: dict) -> str:
     return f"🗑️ 已清空转发记录（{n} 条）"
 
 
+_TEMPLATE_PREVIEW_HEADER_SAMPLE: dict[str, str] = {
+    "sender_name": "小明",
+    "sender_id": "1000000001",
+    "platform": "Telegram",
+    "msg_type": "群组",
+    "conversation_id": "1000000002",
+    "time": "12:30",
+}
+
+_TEMPLATE_PREVIEW_DIGEST_SAMPLE: dict[str, str] = {
+    "window": "近 30 分钟",
+    "count": "3",
+    "rule": "#1 QQ 群 → TG 群",
+    "sources": "群 1000000002、私聊 1000000003",
+    "part": "第 1/2 部分",
+}
+
+
+def _preview_header_template(template: str) -> str:
+    """用示例数据试算来源信息头模板（与 _format_origin_header 的格式规则一致）。"""
+    sample = _TEMPLATE_PREVIEW_HEADER_SAMPLE
+    raw = template.strip()
+    if raw:
+        try:
+            header = raw.format(**sample)
+        except KeyError as exc:
+            name = str(exc.args[0]) if exc.args else str(exc)
+            raise PanelActionError(f"模板里有不支持的变量：{{{name}}}") from exc
+        except (IndexError, ValueError) as exc:
+            raise PanelActionError(f"模板格式有误：{exc}") from exc
+    else:
+        header = ""
+    if not header:
+        header = (
+            f"[转发] {sample['sender_name']} ({sample['sender_id']})\n"
+            f"来自 {sample['platform']} 的 {sample['msg_type']}（ID: {sample['conversation_id']}）消息"
+        )
+    return header
+
+
+def _preview_digest_header_template(template: str) -> str:
+    """用示例数据试算汇总提示模板（与 _digest_summary_text 的替换规则一致）。"""
+    raw = template.strip()
+    sample = _TEMPLATE_PREVIEW_DIGEST_SAMPLE
+    if raw:
+        if raw.lower() in ("off", "-", "none", "false"):
+            return "（模板为 off / -，不会显示汇总提示）"
+        text = raw.replace("\\n", "\n")
+        for key, value in (
+            ("{window}", sample["window"]),
+            ("{count}", sample["count"]),
+            ("{rule}", sample["rule"]),
+            ("{sources}", sample["sources"]),
+            ("{part}", sample["part"]),
+        ):
+            text = text.replace(key, value)
+        return text
+    head = f"📦 定时汇总 · {sample['window']} · {sample['count']} 条消息（{sample['part']}）"
+    return "\n".join([head, "来源：" + sample["sources"]])
+
+
+def _act_template_preview(self, body: dict) -> str:
+    """按示例数据试算模板文本，返回可直接展示给用户的替换结果。"""
+    key = str(body.get("key") or "").strip()
+    template = str(body.get("template") or "")
+    if len(template) > 20000:
+        raise PanelActionError("模板内容过长")
+    if key == "header_template":
+        return _preview_header_template(template)
+    if key == "digest_header_template":
+        return _preview_digest_header_template(template)
+    raise PanelActionError("该输入框不支持模板测试")
+
+
 async def _dispatch_action(self, action: str, body: dict) -> str:
     """按动作名分派面板操作（写操作只接受这一份白名单，其余一律拒绝）。"""
     if action == "settings_update":
@@ -1515,6 +1600,8 @@ async def _dispatch_action(self, action: str, body: dict) -> str:
         return _act_digest_clear(self)
     if action == "records_clear":
         return _act_records_clear(self, body)
+    if action == "template_preview":
+        return _act_template_preview(self, body)
     raise PanelActionError(f"未知操作：{action}")
 
 

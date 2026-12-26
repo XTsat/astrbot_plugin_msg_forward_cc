@@ -3850,6 +3850,93 @@ body[data-panel-mode="simple"] .advanced-only {
   color: var(--accent);
 }
 
+.setting-var-test {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--accent-soft-line);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.setting-var-test:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.setting-preview {
+  margin-top: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.setting-preview[hidden] {
+  display: none;
+}
+
+.setting-preview.is-error {
+  border-color: var(--bad-line);
+}
+
+.setting-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.setting-preview-title {
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.setting-preview-note {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.setting-preview-close {
+  margin-left: auto;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.setting-preview-close:hover {
+  color: var(--text);
+}
+
+.setting-preview-body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.setting-preview.is-error .setting-preview-body {
+  color: var(--bad-text);
+}
+
 /* ============================ 9. 响应式 ============================ */
 @media (max-width: 960px) {
   .app-shell {

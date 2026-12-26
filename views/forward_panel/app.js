@@ -2769,6 +2769,7 @@ const SETTING_VARIABLE_LABELS = {
   platform: "平台名称",
   msg_type: "消息类型",
   conversation_id: "会话 ID",
+  time: "发送时间",
   window: "时间范围",
   count: "条数",
   rule: "规则名",
@@ -2791,7 +2792,22 @@ function settingVarsHtml(field, targetId) {
       ${definition ? `<span class="setting-var-desc">${escapeHtml(definition)}</span>` : ""}
     </button>`;
   }).join("");
-  return `<div class="setting-vars" aria-label="可插入变量"><span class="setting-vars-label">插入变量</span>${buttons}</div>`;
+  const key = escapeHtml(field.key);
+  return `
+    <div class="setting-vars" aria-label="可插入变量">
+      <span class="setting-vars-label">插入变量</span>
+      ${buttons}
+      <button type="button" class="setting-var-test" data-template-test="${key}"
+        data-template-target="${targetId}" data-tip="用示例数据试算当前模板">测试</button>
+    </div>
+    <div class="setting-preview" data-template-preview="${key}" hidden>
+      <div class="setting-preview-head">
+        <span class="setting-preview-title">测试结果</span>
+        <span class="setting-preview-note">示例数据</span>
+        <button type="button" class="setting-preview-close" data-close-preview>收起</button>
+      </div>
+      <pre class="setting-preview-body"></pre>
+    </div>`;
 }
 
 function settingsFieldHtml(field) {
@@ -2800,6 +2816,13 @@ function settingsFieldHtml(field) {
   const label = escapeHtml(field.label || field.key);
   const help = fieldHelpHtml(field.hint);
   const wide = field.wide ? " wide" : "";
+  const rawText = String(field.value ?? "");
+  const defaultTemplate = String(field.default_template || "");
+  const useDefaultTemplate = !rawText && Boolean(defaultTemplate);
+  const textValue = useDefaultTemplate ? defaultTemplate : rawText;
+  const templateAttrs = defaultTemplate
+    ? ` data-default-template="${escapeHtml(encodeURIComponent(defaultTemplate))}" data-empty-default="${useDefaultTemplate ? "1" : "0"}"`
+    : "";
   if (field.type === "bool") {
     return `
       <div class="setting-item setting-toggle${wide}">
@@ -2857,14 +2880,14 @@ function settingsFieldHtml(field) {
     return `
       <div class="setting-item${wide}">
         <label class="field-label" for="${inputId}">${label}${help}</label>
-        <textarea class="textarea" id="${inputId}" data-setting-key="${key}" rows="3" spellcheck="false">${escapeHtml(String(field.value ?? ""))}</textarea>
+        <textarea class="textarea" id="${inputId}" data-setting-key="${key}"${templateAttrs} rows="3" spellcheck="false">${escapeHtml(textValue)}</textarea>
         ${settingVarsHtml(field, inputId)}
       </div>`;
   }
   return `
     <div class="setting-item${wide}">
       <label class="field-label" for="${inputId}">${label}${help}</label>
-      <input class="input" id="${inputId}" type="text" data-setting-key="${key}" value="${escapeHtml(String(field.value ?? ""))}" />
+      <input class="input" id="${inputId}" type="text" data-setting-key="${key}"${templateAttrs} value="${escapeHtml(textValue)}" />
       ${settingVarsHtml(field, inputId)}
     </div>`;
 }
@@ -2902,6 +2925,29 @@ function insertSettingVariable(button) {
   }
   input.focus();
   markSettingsDirty();
+  const item = input.closest ? input.closest(".setting-item") : null;
+  const preview = item ? item.querySelector("[data-template-preview]") : null;
+  if (preview) preview.hidden = true;
+}
+
+async function testSettingTemplate(button) {
+  const key = button.dataset.templateTest || "";
+  const targetId = button.dataset.templateTarget || "";
+  const input = targetId ? document.getElementById(targetId) : null;
+  const item = button.closest(".setting-item");
+  const preview = item ? item.querySelector("[data-template-preview]") : null;
+  const body = preview ? preview.querySelector(".setting-preview-body") : null;
+  if (!key || !input || !preview || !body) return;
+  preview.hidden = false;
+  preview.classList.remove("is-error");
+  body.textContent = "正在测试…";
+  try {
+    const result = await apiPost("panel/action", { action: "template_preview", key, template: input.value });
+    body.textContent = (result && result.message) || "";
+  } catch (error) {
+    preview.classList.add("is-error");
+    body.textContent = `测试失败：${errorMessage(error)}`;
+  }
 }
 
 function syncSettingsSpy() {
@@ -2985,7 +3031,12 @@ function collectSettingsValues() {
         const n = Number(el.value);
         values[field.key] = Number.isFinite(n) ? Math.floor(n) : 0;
       } else {
-        values[field.key] = el.value;
+        let value = el.value;
+        if (el.dataset.emptyDefault === "1" && el.dataset.defaultTemplate) {
+          const original = decodeURIComponent(el.dataset.defaultTemplate);
+          if (value === original) value = "";
+        }
+        values[field.key] = value;
       }
     }
   }
@@ -3199,6 +3250,17 @@ function bindEvents() {
     });
   });
   els.settingsGroups.addEventListener("click", (event) => {
+    const testButton = event.target.closest("button[data-template-test]");
+    if (testButton) {
+      testSettingTemplate(testButton);
+      return;
+    }
+    const closeButton = event.target.closest("button[data-close-preview]");
+    if (closeButton) {
+      const preview = closeButton.closest("[data-template-preview]");
+      if (preview) preview.hidden = true;
+      return;
+    }
     const varButton = event.target.closest("button[data-insert-var]");
     if (varButton) {
       insertSettingVariable(varButton);
@@ -3210,7 +3272,12 @@ function bindEvents() {
     markSettingsDirty();
   });
   els.settingsGroups.addEventListener("input", (event) => {
-    if (event.target.closest && event.target.closest("[data-setting-key]")) markSettingsDirty();
+    if (event.target.closest && event.target.closest("[data-setting-key]")) {
+      const item = event.target.closest(".setting-item");
+      const preview = item ? item.querySelector("[data-template-preview]") : null;
+      if (preview) preview.hidden = true;
+      markSettingsDirty();
+    }
   });
   els.settingsGroups.addEventListener("change", (event) => {
     const input = event.target.closest ? event.target.closest("input[type='checkbox'][data-setting-key]") : null;
