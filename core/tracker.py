@@ -249,7 +249,8 @@ def _track_state(self) -> dict:
 def _track_forward(self, *, status: str, via: str = "", summary: str = "",
                    source: str = "", target: str = "", trace_id: str = "",
                    rule_key: str = "", rule_label: str = "", rule_name: str = "",
-                   detail: str = "", key: str = "", media=None) -> dict:
+                   detail: str = "", key: str = "", digest_batch: str = "",
+                   media=None) -> dict:
     """记一条转发事件并返回记录；带 key 时同一条消息的状态原地更新。
 
     状态取 queued（已入队）/ pooled（已入汇总池）/ sent（已发送）/ failed（失败）；
@@ -283,6 +284,8 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
             record["rule_label"] = rule_label
         if rule_name:
             record["rule_name"] = rule_name
+        if digest_batch:
+            record["digest_batch"] = digest_batch
         record["detail"] = str(detail or "")
         if media_items:
             record["media"] = media_items
@@ -307,6 +310,7 @@ def _track_forward(self, *, status: str, via: str = "", summary: str = "",
         "rule_name": str(rule_name or ""),
         "detail": str(detail or ""),
         "key": key,
+        "digest_batch": digest_batch,
         "media": media_items,
     }
     records = state["records"]

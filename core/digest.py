@@ -1147,6 +1147,7 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
         )
         pool_label = str(pool.get("rule_label") or "")
         pool_name = str(pool.get("rule_name") or "")
+        digest_batch = f"db-{secrets.token_hex(6)}"
         for it in chunk:
             item_uid = str(it.get("uid") or "")
             _track_forward(
@@ -1157,6 +1158,7 @@ async def _digest_send_merged(self, pool: dict, items: list, interval_minutes: i
                 trace_id=str(it.get("msg_id") or ""),
                 rule_key=str(pool.get("rule_key") or ""),
                 rule_label=pool_label, rule_name=pool_name,
+                digest_batch=digest_batch,
                 detail=(
                     f"随定时汇总记录发出（本批 {len(chunk)} 条）"
                     if ok else "合并记录发送失败（保留在池中重试）"

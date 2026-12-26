@@ -1043,30 +1043,25 @@ function recordTypeBadges(keys) {
 
 function groupRecordsForDisplay(rows) {
   if (!state.recordMergePools) return groupRecordsByMessage(rows);
-  const poolMap = new Map();
+  const pendingByPool = new Map();
+  const batches = new Map();
   const rest = [];
-  for (const rec of rows) {
-    if (rec.status !== "pooled" || rec.via !== "digest" || !rec.pool_key) {
-      rest.push(rec);
-      continue;
-    }
-    let group = poolMap.get(rec.pool_key);
-    if (!group) {
-      group = {
-        key: `pool:${rec.pool_key}`,
-        kind: "pool",
-        poolKey: rec.pool_key,
-        source: rec.source || "",
-        summary: rec.summary || "",
-        records: [],
-        rules: new Map(),
-        media: [],
-        mediaRecordId: null,
-        contentTypes: new Set(),
-        lastTs: 0,
-      };
-      poolMap.set(rec.pool_key, group);
-    }
+  const historical = [];
+  const historyDetail = /^随定时汇总记录发出（本批 \d+ 条）$/;
+  const makeGroup = (key, kind, extra = {}) => ({
+    key,
+    kind,
+    source: "",
+    summary: "",
+    records: [],
+    rules: new Map(),
+    media: [],
+    mediaRecordId: null,
+    contentTypes: new Set(),
+    lastTs: 0,
+    ...extra,
+  });
+  const addToGroup = (group, rec) => {
     if (!group.source && rec.source) group.source = rec.source;
     if (!group.summary && rec.summary) group.summary = rec.summary;
     if (rec.rule_label || rec.rule_name) group.rules.set(rec.rule_label || "", rec.rule_name || "");
@@ -1077,13 +1072,70 @@ function groupRecordsForDisplay(rows) {
     for (const key of rec.content_types || []) group.contentTypes.add(key);
     if ((rec.ts || 0) > group.lastTs) group.lastTs = rec.ts || 0;
     group.records.push(rec);
+  };
+  for (const rec of rows) {
+    if (rec.status === "pooled" && rec.via === "digest" && rec.pool_key) {
+      const key = `pool:${rec.pool_key}`;
+      let group = pendingByPool.get(key);
+      if (!group) {
+        group = makeGroup(key, "pool", { poolKey: rec.pool_key });
+        pendingByPool.set(key, group);
+      }
+      addToGroup(group, rec);
+      continue;
+    }
+    if (rec.via === "digest" && rec.digest_batch) {
+      const key = `batch:${rec.digest_batch}`;
+      let group = batches.get(key);
+      if (!group) {
+        group = makeGroup(key, "batch", {
+          batchKey: rec.digest_batch,
+          poolKey: rec.pool_key || "",
+        });
+        batches.set(key, group);
+      }
+      addToGroup(group, rec);
+      continue;
+    }
+    if (rec.via === "digest"
+      && (rec.status === "sent" || rec.status === "failed")
+      && rec.pool_key
+      && historyDetail.test(String(rec.detail || ""))) {
+      historical.push(rec);
+      continue;
+    }
+    rest.push(rec);
+  }
+  // 旧版记录还没有 digest_batch：按「同池 + 相同本批说明 + 几秒内」近似归回同一批。
+  historical.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const historyGroups = [];
+  for (const rec of historical) {
+    const last = historyGroups[historyGroups.length - 1];
+    const sameBatch = last
+      && last.poolKey === (rec.pool_key || "")
+      && last.detail === String(rec.detail || "")
+      && last.status === rec.status
+      && (rec.ts || 0) - last.closedTs <= 3;
+    if (sameBatch) {
+      addToGroup(last, rec);
+      last.closedTs = rec.ts || last.closedTs;
+      continue;
+    }
+    const group = makeGroup(`batch-history:${rec.pool_key || ""}:${rec.id}`, "batch", {
+      poolKey: rec.pool_key || "",
+      detail: String(rec.detail || ""),
+      status: rec.status,
+      closedTs: rec.ts || 0,
+    });
+    addToGroup(group, rec);
+    historyGroups.push(group);
   }
   const catalogKeys = (state.contentCatalog || []).map((ct) => ct.key);
-  const poolGroups = Array.from(poolMap.values()).map((group) => ({
-    ...group,
-    contentTypes: catalogKeys.filter((key) => group.contentTypes.has(key)),
-  }));
-  return [...poolGroups, ...groupRecordsByMessage(rest)]
+  const groups = [...pendingByPool.values(), ...batches.values(), ...historyGroups];
+  for (const group of groups) {
+    group.contentTypes = catalogKeys.filter((key) => group.contentTypes.has(key));
+  }
+  return [...groups, ...groupRecordsByMessage(rest)]
     .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
 }
 
@@ -1158,23 +1210,31 @@ function recordRuleBadges(group) {
 function recordListItem(group, active) {
   const stats = recordGroupStats(group);
   const rules = recordRuleBadges(group);
-  if (group.kind === "pool") {
+  if (group.kind === "pool" || group.kind === "batch") {
+    const isPool = group.kind === "pool";
     const target = (group.records.find((rec) => rec.target) || {}).target || "";
     const targetName = umoDisplayName(target) || target || "未知目标";
     const sourceCount = new Set(group.records.map((rec) => rec.source).filter(Boolean)).size;
+    const chip = isPool ? "汇总池" : "合并批次";
+    const summaryText = isPool
+      ? `整池待发 · ${group.records.length} 条消息`
+      : (stats.failed > 0 ? `合并批次 · ${group.records.length} 条消息（失败）` : `合并批次 · ${group.records.length} 条消息`);
+    const metaRight = isPool
+      ? `${sourceCount} 个来源 · 待发 ${group.records.length}`
+      : stats.statParts.join(" · ");
     return `
       <li>
         <button type="button" class="record-row tone-${stats.tone}${active ? " is-active" : ""}"
           data-record-key="${escapeHtml(group.key)}" aria-pressed="${active ? "true" : "false"}"
-          title="${escapeHtml(`${formatTs(group.lastTs)} · 汇总池 ${group.records.length} 条消息 → ${targetName}`)}">
+          title="${escapeHtml(`${formatTs(group.lastTs)} · ${chip} ${group.records.length} 条消息 → ${targetName}`)}">
           <span class="record-row-head">
             <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
-            <span class="record-row-rules">${rules || '<span class="muted">未匹配规则</span>'}<span class="record-pool-chip">汇总池</span></span>
+            <span class="record-row-rules">${rules || '<span class="muted">未匹配规则</span>'}<span class="record-pool-chip">${chip}</span></span>
           </span>
-          <span class="record-row-summary">整池待发 · ${group.records.length} 条消息</span>
+          <span class="record-row-summary">${escapeHtml(summaryText)}</span>
           <span class="record-row-meta">
             <span>${escapeHtml(targetName)}</span>
-            <span>${escapeHtml(`${sourceCount} 个来源 · 待发 ${group.records.length}`)}</span>
+            <span>${escapeHtml(metaRight)}</span>
           </span>
         </button>
       </li>`;
@@ -1199,11 +1259,18 @@ function recordListItem(group, active) {
 }
 
 function recordPoolDetailCard(group) {
+  const isPool = group.kind === "pool";
   const stats = recordGroupStats(group);
   const rules = recordRuleBadges(group);
   const sources = Array.from(new Set(group.records.map((rec) => rec.source).filter(Boolean)));
   const targets = Array.from(new Set(group.records.map((rec) => rec.target).filter(Boolean)));
   const items = group.records.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const chip = isPool ? "汇总池" : "合并批次";
+  const outcomeStatus = isPool ? "pooled" : (stats.failed > 0 ? "failed" : "sent");
+  const outcomeDetail = isPool
+    ? `等待定时汇总 · 池内 ${items.length} 条消息`
+    : ((group.records.find((rec) => rec.detail) || {}).detail
+      || (outcomeStatus === "sent" ? `随定时汇总记录发出（本批 ${items.length} 条）` : "合并记录发送失败"));
   const itemsHtml = items.map((rec) => {
     const typeBadges = recordTypeBadges(rec.content_types);
     const mediaHtml = Array.isArray(rec.media) && rec.media.length
@@ -1227,7 +1294,7 @@ function recordPoolDetailCard(group) {
         <div class="record-detail-head-top">
           <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
           <span class="record-msg-rules">${rules || '<span class="muted">未匹配规则</span>'}</span>
-          <span class="record-pool-chip">汇总池</span>
+          <span class="record-pool-chip">${chip}</span>
         </div>
         <div class="record-detail-route">
           <span class="record-route-side">
@@ -1242,7 +1309,7 @@ function recordPoolDetailCard(group) {
         </div>
       </div>
       <div class="record-msg-body record-pool-body">
-        <div class="record-pool-title">池内消息 · ${items.length} 条</div>
+        <div class="record-pool-title">${isPool ? "池内消息" : "批次内消息"} · ${items.length} 条</div>
         <div class="record-pool-list">${itemsHtml}</div>
       </div>
       <div class="record-msg-results">
@@ -1251,13 +1318,13 @@ function recordPoolDetailCard(group) {
           <span class="record-results-stat">${escapeHtml(stats.statParts.join(" · "))}</span>
         </div>
         <ul class="record-outcomes">
-          <li class="record-outcome pooled">
-            ${statusIcon("pooled")}
+          <li class="record-outcome ${escapeHtml(outcomeStatus)}">
+            ${statusIcon(outcomeStatus)}
             <div class="record-outcome-main">
               <div class="record-outcome-head">
-                ${statusBadge("pooled")}
+                ${statusBadge(outcomeStatus)}
                 <span class="tag">定时汇总</span>
-                <span class="record-detail">等待定时汇总 · 池内 ${items.length} 条消息</span>
+                <span class="record-detail${outcomeStatus === "failed" ? " is-error" : ""}">${escapeHtml(outcomeDetail)}</span>
                 <span class="spacer"></span>
                 <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
               </div>
@@ -1269,7 +1336,7 @@ function recordPoolDetailCard(group) {
 }
 
 function recordDetailCard(group) {
-  if (group.kind === "pool") return recordPoolDetailCard(group);
+  if (group.kind === "pool" || group.kind === "batch") return recordPoolDetailCard(group);
   const stats = recordGroupStats(group);
   const rules = recordRuleBadges(group);
   const multiRules = group.rules.size > 1;
