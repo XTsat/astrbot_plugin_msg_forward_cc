@@ -82,6 +82,8 @@ class MsgForward(star.Star):
         self._digest_warned: set = set()
         # 队列暂停标志：pause 后 worker 停止消费（积压消息暂不发送），resume 恢复
         self._queue_paused: bool = False
+        # 定时汇总暂停标志：pause 后 worker 不把到期的池子发出去（消息照常入池），resume 恢复
+        self._digest_paused: bool = False
         # 「立即排空」标志：flush 期间置 True，让 worker 忽略间隔节流把积压一次发完；
         # 由后台 _queue_flush_guard 在队列排空后复位
         self._queue_flush_force: bool = False

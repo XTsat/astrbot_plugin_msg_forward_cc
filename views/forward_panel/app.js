@@ -90,6 +90,8 @@ const els = {
   panelTitle: document.getElementById("panel-title"),
   statusPill: document.getElementById("status-pill"),
   statusText: document.getElementById("status-text"),
+  digestStatusPill: document.getElementById("digest-status-pill"),
+  digestStatusText: document.getElementById("digest-status-text"),
   btnRefresh: document.getElementById("btn-refresh"),
   panelModeSwitch: document.getElementById("panel-mode-switch"),
   stats: document.getElementById("stats"),
@@ -458,8 +460,20 @@ function setStatus(kind, text) {
 }
 
 function updateStatusPill() {
+  const queueDisabled = Boolean(state.queue && state.queue.enabled === false);
   if (state.queue && state.queue.paused) setStatus("warn", "队列已暂停");
+  else if (queueDisabled) setStatus("warn", "队列已停用");
   else setStatus("ok", "运行中");
+  const digestPaused = Boolean(state.digest && state.digest.paused);
+  const digestDisabled = Boolean(state.digest && state.digest.enabled === false);
+  const digestLabel = digestPaused ? "汇总已暂停" : (digestDisabled ? "汇总已停用" : "");
+  if (els.digestStatusPill) {
+    els.digestStatusPill.hidden = !digestLabel;
+    els.digestStatusPill.classList.toggle("is-warn", Boolean(digestLabel));
+  }
+  if (els.digestStatusText) {
+    els.digestStatusText.textContent = digestLabel;
+  }
 }
 
 async function loadState(options = {}) {
@@ -815,6 +829,11 @@ function handleStatAction(card) {
   if (action === "queue-pause") {
     const paused = Boolean(state.queue && state.queue.paused);
     performAction(paused ? "queue_resume" : "queue_pause");
+    return;
+  }
+  if (action === "digest-pause") {
+    const paused = Boolean(state.digest && state.digest.paused);
+    performAction(paused ? "digest_resume" : "digest_pause");
   }
 }
 
@@ -839,6 +858,8 @@ function renderStats() {
     els.stats.innerHTML = "";
     return;
   }
+  const queueDisabled = Boolean(state.queue && state.queue.enabled === false);
+  const digestDisabled = Boolean(state.digest && state.digest.enabled === false);
   const cards = [
     {
       label: "转发规则",
@@ -851,19 +872,20 @@ function renderStats() {
     {
       label: "发送队列积压",
       value: String(stats.queue_pending ?? 0),
-      sub: stats.queue_paused ? "已暂停" : "",
+      sub: stats.queue_paused ? "已暂停" : (queueDisabled ? "已停用" : ""),
       action: "tab",
       actionArg: "queue",
       actionHint: "打开发送队列",
-      tone: stats.queue_paused ? "warn" : "",
+      tone: (stats.queue_paused || queueDisabled) ? "warn" : "",
     },
     {
       label: "定时汇总待发",
       value: String(stats.digest_pending ?? 0),
+      sub: stats.digest_paused ? "已暂停" : (digestDisabled ? "已停用" : ""),
       action: "tab",
       actionArg: "digest",
       actionHint: "打开定时汇总",
-      tone: stats.digest_pending > 0 ? "info" : "",
+      tone: (stats.digest_paused || digestDisabled) ? "warn" : (stats.digest_pending > 0 ? "info" : ""),
     },
     {
       label: "累计已发送",
@@ -1414,10 +1436,10 @@ function renderQueue() {
   const statusCards = [
     {
       label: "发送状态",
-      value: queue.paused ? "已暂停" : "正常发送",
+      value: queue.paused ? "已暂停" : (queue.enabled === false ? "已停用" : "正常发送"),
       action: "queue-pause",
       actionHint: queue.paused ? "点击恢复队列发送" : "点击暂停队列发送",
-      tone: queue.paused ? "warn" : "ok",
+      tone: (queue.paused || queue.enabled === false) ? "warn" : "ok",
     },
     {
       label: "当前积压",
@@ -1557,6 +1579,13 @@ function renderDigest() {
   if (!digest) return;
   // 全局汇总配置直接渲染成可改控件；待发情况仍用只读卡片
   const statusCards = [
+    {
+      label: "汇总状态",
+      value: digest.paused ? "已暂停" : (digest.enabled === false ? "已停用" : "正常汇总"),
+      action: "digest-pause",
+      actionHint: digest.paused ? "点击恢复定时汇总" : "点击暂停定时汇总",
+      tone: (digest.paused || digest.enabled === false) ? "warn" : "ok",
+    },
     {
       label: "待发消息",
       value: `${digest.pending} 条`,

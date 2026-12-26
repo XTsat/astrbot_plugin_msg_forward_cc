@@ -843,6 +843,9 @@ async def _digest_worker(self) -> None:
     一个池子同一时刻只允许一个 flush 在跑，避免同一批消息被并发发两遍。"""
     while True:
         try:
+            if getattr(self, "_digest_paused", False):
+                await asyncio.sleep(0.5)
+                continue
             if getattr(self, "_digest_dirty", False):
                 # 入池时被节流掉的落盘，趁这一轮补上（写盘失败已在 _digest_save 里记日志）
                 _digest_save(self, force=True)

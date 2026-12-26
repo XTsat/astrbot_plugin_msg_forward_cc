@@ -560,6 +560,7 @@ def _digest_pool_rows(self) -> list[dict]:
 def _digest_state(self) -> dict:
     return {
         "enabled": bool(self._conf_get("digest_enabled", True)),
+        "paused": bool(getattr(self, "_digest_paused", False)),
         "default_minutes": int(self._conf_get("default_digest_interval_minutes", 0) or 0),
         "min_count": self._digest_merge_min_count(),
         "summary_mode": self._digest_summary_mode(),
@@ -580,6 +581,7 @@ def _panel_stats(self) -> dict:
         "queue_pending": self._queue_total_size(),
         "queue_paused": bool(getattr(self, "_queue_paused", False)),
         "digest_pending": _digest_total_count(self),
+        "digest_paused": bool(getattr(self, "_digest_paused", False)),
         "sent": track["sent"],
         "failed": track["failed"],
         "track_pending": track["pending"],
@@ -1342,6 +1344,23 @@ def _act_digest_toggle(self, body: dict) -> str:
     return f"✅ 定时汇总总开关已{'启用' if enabled else '停用'}"
 
 
+def _act_digest_pause(self) -> str:
+    if getattr(self, "_digest_paused", False):
+        return "⏸️ 定时汇总已处于暂停状态"
+    self._digest_paused = True
+    return f"⏸️ 定时汇总已暂停（当前待发 {_digest_total_count(self)} 条暂不发送，消息照常入池）"
+
+
+def _act_digest_resume(self) -> str:
+    if not getattr(self, "_digest_paused", False):
+        return "▶️ 定时汇总未处于暂停状态"
+    self._digest_paused = False
+    wake = getattr(self, "_digest_wake", None)
+    if wake is not None:
+        wake.set()
+    return f"▶️ 定时汇总已恢复（待发 {_digest_total_count(self)} 条）"
+
+
 def _act_queue_pause(self) -> str:
     if getattr(self, "_queue_paused", False):
         return "⏸️ 发送队列已处于暂停状态"
@@ -1460,6 +1479,10 @@ async def _dispatch_action(self, action: str, body: dict) -> str:
         return _act_queue_item_reorder(self, body)
     if action == "digest_toggle":
         return _act_digest_toggle(self, body)
+    if action == "digest_pause":
+        return _act_digest_pause(self)
+    if action == "digest_resume":
+        return _act_digest_resume(self)
     if action == "digest_item_delete":
         return _act_digest_item_delete(self, body)
     if action == "digest_item_reorder":

@@ -332,8 +332,11 @@ input[type="checkbox"] {
   display: block;
 }
 
-#status-pill {
-  align-self: flex-start;
+.sidebar-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .tabs {
@@ -479,7 +482,8 @@ input[type="checkbox"] {
   background: var(--ok-soft);
 }
 
-#status-pill.is-warn {
+#status-pill.is-warn,
+#digest-status-pill.is-warn {
   color: var(--warn);
   border-color: var(--warn-line);
   background: var(--warn-soft);

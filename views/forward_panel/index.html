@@ -21,7 +21,10 @@
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
             </button>
           </div>
-          <span class="badge" id="status-pill"><span class="dot"></span><span id="status-text">连接中…</span></span>
+          <div class="sidebar-status">
+            <span class="badge" id="status-pill"><span class="dot"></span><span id="status-text">连接中…</span></span>
+            <span class="badge" id="digest-status-pill" hidden><span class="dot"></span><span id="digest-status-text">汇总已暂停</span></span>
+          </div>
         </div>
         <nav class="tabs" id="tabs" aria-label="面板分区">
           <button class="on" type="button" data-tab="graph">
