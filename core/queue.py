@@ -407,6 +407,65 @@ def _start_queue_flush(self) -> int:
     return n
 
 
+async def _queue_send_head_now(self, rule_key: str = "") -> int:
+    """手动发送队列里的第一条消息（按规则桶或全局队首），返回发送后剩余积压条数。
+
+    与「全部发送 / 立即排空」不同：只取走一条消息并立即发送（不受队列间隔与暂停限制），
+    连续点击会逐条发出；该规则桶还有在途发送时，新取出的这条会等前一批结束再发以保序。
+    队列为空返回 -1。"""
+    queues = getattr(self, "_rule_queues", {}) or {}
+    bucket_key = ""
+    item = None
+    if rule_key:
+        q = queues.get(rule_key)
+        if q is not None and not q.empty():
+            try:
+                candidate = q.get_nowait()
+            except asyncio.QueueEmpty:
+                candidate = None
+            if isinstance(candidate, dict):
+                bucket_key, item = rule_key, candidate
+    else:
+        for key, q in queues.items():
+            if q is None or q.empty():
+                continue
+            try:
+                candidate = q.get_nowait()
+            except asyncio.QueueEmpty:
+                continue
+            if isinstance(candidate, dict):
+                bucket_key, item = key, candidate
+                break
+    if item is None:
+        return -1
+    self._dec_queue_count(item.get("rule_key") or bucket_key)
+    remaining = self._queue_total_size()
+    task = asyncio.create_task(self._send_queue_single_item(bucket_key, item))
+    self._queue_tasks.setdefault(bucket_key, set()).add(task)
+    task.add_done_callback(lambda t, k=bucket_key: self._forget_queue_task(k, t))
+    self._queue_wake.set()
+    return remaining
+
+
+async def _send_queue_single_item(self, bucket_key: str, item: dict) -> None:
+    """发送手动取出的一条队列消息；等待同桶在途批次结束后再发，保证桶内顺序。"""
+    current = asyncio.current_task()
+    try:
+        while any(
+            t is not current and not t.done()
+            for t in self._queue_tasks.get(bucket_key, ())
+        ):
+            await asyncio.sleep(0.05)
+        await self._send_queue_batch(
+            bucket_key, [item], time.monotonic(),
+            epoch=int(getattr(self, "_queue_epoch", 0) or 0),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.error(f"❌ [astrbot_plugin_msg_forward_cc] 队列单条发送异常: {e!r}")
+
+
 async def _queue_flush_guard(self) -> None:
     """等发送队列彻底排空后复位 _queue_flush_force，让队列恢复正常间隔节奏。
 

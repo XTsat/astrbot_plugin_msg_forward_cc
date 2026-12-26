@@ -55,6 +55,8 @@ const state = {
   recordLayoutLoaded: false,
   chatSide: "left",
   chatSideLoaded: false,
+  queueActiveKey: null,
+  digestActiveKey: null,
   masonryFrame: null,
   umoPickerTarget: "",
   umoPickerUmos: [],
@@ -169,13 +171,9 @@ const els = {
   ruleRemark: document.getElementById("rule-remark"),
   ruleHideHeader: document.getElementById("rule-hide-header"),
   queueStatus: document.getElementById("queue-status"),
-  btnQueueFlush: document.getElementById("btn-queue-flush"),
-  btnQueueClear: document.getElementById("btn-queue-clear"),
   queueEntries: document.getElementById("queue-entries"),
   queueEmpty: document.getElementById("queue-empty"),
   digestStatus: document.getElementById("digest-status"),
-  btnDigestFlush: document.getElementById("btn-digest-flush"),
-  btnDigestClear: document.getElementById("btn-digest-clear"),
   digestPools: document.getElementById("digest-pools"),
   digestEmpty: document.getElementById("digest-empty"),
   settingsTabs: document.getElementById("settings-tabs"),
@@ -375,6 +373,36 @@ function umoStack(umos) {
     .filter(Boolean);
   if (list.length === 0) return `<span class="umo-unknown">—</span>`;
   return `<span class="umo-stack">${list.map(umoChip).join("")}</span>`;
+}
+
+function umoDisplayName(umo) {
+  const info = umoInfoOf(umo);
+  return String(info.user_alias || info.auto_name || info.display_name || info.session_id || umo || "").trim();
+}
+
+function chatAvatarText(umo) {
+  return avatarInitial(umoDisplayName(umo));
+}
+
+function pickActiveKey(keys, current) {
+  if (current && keys.includes(current)) return current;
+  return keys.length ? keys[0] : "";
+}
+
+function contactRowHtml(key, active, avatar, name, sub, meta, title) {
+  const subHtml = sub ? `<span class="chat-contact-sub">${escapeHtml(sub)}</span>` : "";
+  const tooltip = title || [name, sub].filter(Boolean).join(" · ");
+  return `
+    <li>
+      <button type="button" class="chat-contact${active ? " is-active" : ""}" data-chat-contact="${escapeHtml(key)}" aria-pressed="${active ? "true" : "false"}" title="${escapeHtml(tooltip)}">
+        <span class="chat-contact-avatar" aria-hidden="true">${escapeHtml(avatar)}</span>
+        <span class="chat-contact-main">
+          <span class="chat-contact-name">${escapeHtml(name)}</span>
+          ${subHtml}
+        </span>
+        <span class="chat-contact-meta">${escapeHtml(meta)}</span>
+      </button>
+    </li>`;
 }
 
 /* ---- 自定义确认 / 输入弹窗 ---- */
@@ -1355,7 +1383,6 @@ function mediaItemsHtml(items, attrs) {
 
 function queueItemRow(entry) {
   const tags = [];
-  if (entry.interval > 0) tags.push(badge(`间隔 ${entry.interval}s`, "warn"));
   if (entry.due_in > 0) tags.push(badge(`约 ${entry.due_in} 秒后`, "info"));
   if (entry.native) tags.push(badge("待原生转发", "info"));
   const mediaHtml = mediaItemsHtml(entry.media, {
@@ -1402,9 +1429,6 @@ function renderQueue() {
     els.queueStatus.innerHTML = inlineSettingsHtml(queue.settings, [], "队列设置", "queue", state.queueAdvancedOpen)
       + `<div class="status-strip">${statusCards.map(statCard).join("")}</div>`;
   }
-  els.btnQueueFlush.disabled = queue.pending === 0;
-  els.btnQueueClear.disabled = queue.pending === 0;
-
   const entries = queue.entries || [];
   els.queueEmpty.hidden = entries.length > 0;
   els.queueEntries.hidden = entries.length === 0;
@@ -1414,19 +1438,89 @@ function renderQueue() {
     return;
   }
   const groups = groupQueueEntries(entries);
-  els.queueEntries.innerHTML = groups.map((group) => `
-    <li class="queue-group msg-card" data-rule-key="${escapeHtml(group.key)}">
-      <div class="group-head">
-        <span class="record-msg-rule">
-          <span class="rule-id">${escapeHtml(group.rule_label || "?")}</span>
-          <span>${escapeHtml(group.rule_name || "未命名规则")}</span>
-        </span>
-        <span class="hint">${group.items.length} 条待发 · 拖动排序</span>
-      </div>
-      <ul class="item-list drag-list chat-list">
-        ${group.items.map(queueItemRow).join("")}
-      </ul>
-    </li>`).join("");
+  const activeKey = pickActiveKey(groups.map((group) => group.key), state.queueActiveKey);
+  state.queueActiveKey = activeKey;
+  const activeGroup = groups.find((group) => group.key === activeKey) || groups[0];
+  const targetsOf = (group) => Array.from(new Set((group.items || []).map((item) => item.target).filter(Boolean)));
+  const intervalOf = (group) => {
+    const found = (group.items || []).find((item) => Number(item.interval) > 0);
+    return found ? Number(found.interval) : 0;
+  };
+  const groupInfo = (group) => {
+    const targets = targetsOf(group);
+    if (targets.length === 1) {
+      return {
+        avatarUmo: targets[0],
+        name: umoDisplayName(targets[0]) || group.rule_name || "未命名规则",
+        sub: `${group.rule_label || ""} ${group.rule_name || ""}`.trim(),
+      };
+    }
+    return {
+      avatarUmo: targets[0] || "",
+      name: group.rule_name || "未命名规则",
+      sub: `${targets.length || "多"} 个目标`,
+    };
+  };
+  const groupTooltip = (group) => [
+    `规则 ${group.rule_label || ""} ${group.rule_name || ""}`.trim(),
+    ...targetsOf(group).map((umo) => `目标：${umoDisplayName(umo)}（${umo}）`),
+  ].join("\n");
+  const contactRows = groups.map((group) => {
+    const info = groupInfo(group);
+    return contactRowHtml(
+      group.key,
+      group.key === activeKey,
+      chatAvatarText(info.avatarUmo),
+      info.name,
+      "",
+      `${group.items.length} 条`,
+      groupTooltip(group),
+    );
+  }).join("");
+  const activeInfo = groupInfo(activeGroup);
+  const activeInterval = intervalOf(activeGroup);
+  els.queueEntries.innerHTML = `
+    <div class="chat-shell">
+      <aside class="chat-contacts">
+        <div class="chat-contacts-head">
+          <span>联系人</span>
+          <span class="chat-contacts-count">${groups.length}</span>
+        </div>
+        <ul class="chat-contact-list">${contactRows}</ul>
+      </aside>
+      <section class="chat-conversation" data-rule-key="${escapeHtml(activeGroup.key)}">
+        <header class="chat-conv-head">
+          <span class="chat-conv-avatar" aria-hidden="true">${escapeHtml(chatAvatarText(activeInfo.avatarUmo))}</span>
+          <div class="chat-conv-title">
+            <span class="chat-conv-name">${escapeHtml(activeInfo.name)}</span>
+            <span class="chat-conv-sub">
+              <span class="record-msg-rule">
+                <span class="rule-id">${escapeHtml(activeGroup.rule_label || "?")}</span>
+                <span>${escapeHtml(activeGroup.rule_name || "未命名规则")}</span>
+              </span>
+              ${activeInterval > 0 ? badge(`间隔 ${activeInterval}s`, "warn") : ""}
+            </span>
+          </div>
+          <div class="chat-conv-actions">
+            <button class="small" type="button" data-act="queue-send-one"
+              data-rule-key="${escapeHtml(activeGroup.key)}"
+              title="立即发送队列中的第一条消息（每点一次发一条）">发送</button>
+          </div>
+        </header>
+        <ul class="item-list drag-list chat-list">
+          ${activeGroup.items.map(queueItemRow).join("")}
+        </ul>
+        <div class="chat-conv-foot">
+          <span>${activeGroup.items.length} 条待发 · 按住整条消息拖动排序</span>
+          <div class="chat-conv-actions">
+            <button class="small ghost danger" type="button" data-act="queue-clear"
+              ${queue.pending > 0 ? "" : "disabled"} title="清空全部待发消息">清空</button>
+            <button class="small" type="button" data-act="queue-flush"
+              ${queue.pending > 0 ? "" : "disabled"} title="绕过间隔发送全部待发消息">全部发送</button>
+          </div>
+        </div>
+      </section>
+    </div>`;
   observeRecordMedia(els.queueEntries);
 }
 
@@ -1473,9 +1567,6 @@ function renderDigest() {
     els.digestStatus.innerHTML = inlineSettingsHtml(digest.settings, [], "汇总设置", "digest", state.digestAdvancedOpen)
       + `<div class="status-strip">${statusCards.map(statCard).join("")}</div>`;
   }
-  els.btnDigestFlush.disabled = digest.pending === 0;
-  els.btnDigestClear.disabled = digest.pending === 0;
-
   const pools = digest.pools || [];
   els.digestEmpty.hidden = pools.length > 0;
   els.digestPools.hidden = pools.length === 0;
@@ -1484,49 +1575,92 @@ function renderDigest() {
     observeRecordMedia(els.digestPools);
     return;
   }
-  els.digestPools.innerHTML = pools.map((pool) => {
-    const title = pool.rule_name || "未命名规则";
-    const schedule = pool.daily_at ? `每天 ${pool.daily_at}` : `每 ${pool.interval_minutes} 分钟`;
-    const items = pool.items || [];
-    const tags = [
-      badge(schedule),
-      badge(formatCountdown(pool.due_at), "warn"),
-      badge(`攒 ${pool.count} 条`, "info"),
-    ];
-    if (pool.also_send) tags.push(badge("同时照常转发"));
-    if (pool.preserve_forward) tags.push(badge("聊天记录单独发"));
-    const itemsHtml = items.length
-      ? `<ul class="item-list drag-list chat-list" data-pool-key="${escapeHtml(pool.key)}">
-           ${items.map((item) => poolItemRow(pool, item)).join("")}
-         </ul>
-         <span class="hint">拖动排序</span>`
-      : "";
-    return `
-      <li class="digest-pool msg-card">
-        <div class="item-head digest-pool-head">
-          <span class="record-msg-rule">
-            <span class="rule-id">${escapeHtml(pool.rule_label || "?")}</span>
-            <span>${escapeHtml(title)}</span>
-          </span>
-          <div class="item-actions">
-            <button class="small" type="button" data-act="digest-flush-pool" data-pool="${escapeHtml(pool.key)}">立即发送</button>
-          </div>
-        </div>
-        <div class="route-grid">
-          <div class="route-side">
-            <span class="route-side-label">来源</span>
-            ${umoStack(pool.sources || [])}
-          </div>
-          <span class="route-arrow" aria-hidden="true">→</span>
-          <div class="route-side">
-            <span class="route-side-label">目标</span>
-            ${umoStack([pool.target])}
-          </div>
-        </div>
-        <div class="tag-row">${tags.join("")}</div>
-        ${itemsHtml}
-      </li>`;
+  const activeKey = pickActiveKey(pools.map((pool) => pool.key), state.digestActiveKey);
+  state.digestActiveKey = activeKey;
+  const activePool = pools.find((pool) => pool.key === activeKey) || pools[0];
+  const titleOf = (pool) => pool.rule_name || "未命名规则";
+  const targetNameOf = (pool) => umoDisplayName(pool.target) || titleOf(pool);
+  const poolTooltip = (pool) => [
+    `规则 ${pool.rule_label || ""} ${titleOf(pool)}`.trim(),
+    ...(pool.sources || []).map((umo) => `来源：${umoDisplayName(umo)}（${umo}）`),
+    `目标：${targetNameOf(pool)}（${pool.target || ""}）`,
+  ].join("\n");
+  const contactRows = pools.map((pool) => {
+    const itemCount = (pool.items || []).length;
+    return contactRowHtml(
+      pool.key,
+      pool.key === activeKey,
+      chatAvatarText(pool.target),
+      targetNameOf(pool),
+      "",
+      `${itemCount} 条`,
+      poolTooltip(pool),
+    );
   }).join("");
+  const activeTitle = titleOf(activePool);
+  const activeItems = activePool.items || [];
+  const sourceNames = Array.from(new Set(
+    (activePool.sources || []).map((umo) => umoDisplayName(umo)).filter(Boolean),
+  ));
+  const routeText = `来源 ${sourceNames.join("、") || "—"} → 目标 ${targetNameOf(activePool)}`;
+  const routeTitle = [
+    ...(activePool.sources || []).map((umo) => `来源：${umoDisplayName(umo)}（${umo}）`),
+    `目标：${targetNameOf(activePool)}（${activePool.target || ""}）`,
+  ].join("\n");
+  const schedule = activePool.daily_at ? `每天 ${activePool.daily_at}` : `每 ${activePool.interval_minutes} 分钟`;
+  const tags = [
+    badge(schedule),
+    badge(formatCountdown(activePool.due_at), "warn"),
+    badge(`攒 ${activePool.count} 条`, "info"),
+  ];
+  if (activePool.also_send) tags.push(badge("同时照常转发"));
+  if (activePool.preserve_forward) tags.push(badge("聊天记录单独发"));
+  const itemsHtml = activeItems.length
+    ? `<ul class="item-list drag-list chat-list" data-pool-key="${escapeHtml(activePool.key)}">
+         ${activeItems.map((item) => poolItemRow(activePool, item)).join("")}
+       </ul>`
+    : `<div class="chat-conv-empty">这个汇总池暂时没有消息</div>`;
+  els.digestPools.innerHTML = `
+    <div class="chat-shell">
+      <aside class="chat-contacts">
+        <div class="chat-contacts-head">
+          <span>联系人</span>
+          <span class="chat-contacts-count">${pools.length}</span>
+        </div>
+        <ul class="chat-contact-list">${contactRows}</ul>
+      </aside>
+      <section class="chat-conversation">
+        <header class="chat-conv-head">
+          <span class="chat-conv-avatar" aria-hidden="true">${escapeHtml(chatAvatarText(activePool.target))}</span>
+          <div class="chat-conv-title">
+            <span class="chat-conv-name">${escapeHtml(targetNameOf(activePool))}</span>
+            <span class="chat-conv-sub">
+              <span class="record-msg-rule">
+                <span class="rule-id">${escapeHtml(activePool.rule_label || "?")}</span>
+                <span>${escapeHtml(activeTitle)}</span>
+              </span>
+              <span class="chat-route-line" title="${escapeHtml(routeTitle)}">${escapeHtml(routeText)}</span>
+            </span>
+          </div>
+          <div class="chat-conv-actions">
+            <button class="small" type="button" data-act="digest-flush-pool" data-pool="${escapeHtml(activePool.key)}">立即发送</button>
+          </div>
+        </header>
+        <div class="chat-conv-meta">
+          <div class="tag-row">${tags.join("")}</div>
+        </div>
+        ${itemsHtml}
+        <div class="chat-conv-foot">
+          <span>${activeItems.length ? `共 ${activeItems.length} 条 · 按住整条消息拖动排序` : ""}</span>
+          <div class="chat-conv-actions">
+            <button class="small ghost danger" type="button" data-act="digest-clear"
+              ${digest.pending > 0 ? "" : "disabled"} title="清空全部汇总池">清空</button>
+            <button class="small" type="button" data-act="digest-flush"
+              ${digest.pending > 0 ? "" : "disabled"} title="立即发送全部汇总池">全部发送</button>
+          </div>
+        </div>
+      </section>
+    </div>`;
   observeRecordMedia(els.digestPools);
 }
 
@@ -2349,9 +2483,42 @@ function switchTab(tab) {
 }
 
 async function handleDigestClick(event) {
+  const contact = event.target.closest ? event.target.closest("[data-chat-contact]") : null;
+  if (contact) {
+    const key = contact.dataset.chatContact || "";
+    if (key && key !== state.digestActiveKey) {
+      state.digestActiveKey = key;
+      renderDigest();
+    }
+    return;
+  }
   const flush = event.target.closest("button[data-act='digest-flush-pool']");
   if (flush) {
     await performAction("digest_flush_pool", { key: flush.dataset.pool });
+    return;
+  }
+  const flushAll = event.target.closest("button[data-act='digest-flush']");
+  if (flushAll) {
+    const pending = state.digest ? state.digest.pending : 0;
+    const ok = await confirmAction(
+      "立即发送全部汇总池？",
+      `将把各汇总池攒下的 ${pending} 条消息立刻发出，不等周期到点。`,
+      "全部发送",
+    );
+    if (!ok) return;
+    await performAction("digest_flush");
+    return;
+  }
+  const clearAll = event.target.closest("button[data-act='digest-clear']");
+  if (clearAll) {
+    const pending = state.digest ? state.digest.pending : 0;
+    const ok = await confirmAction(
+      "清空汇总池？",
+      `将丢弃攒下还没发的 ${pending} 条消息（不能撤销）。`,
+      "清空",
+    );
+    if (!ok) return;
+    await performAction("digest_clear");
     return;
   }
   const del = event.target.closest("button[data-act='digest-item-delete']");
@@ -2366,6 +2533,44 @@ async function handleDigestClick(event) {
 }
 
 async function handleQueueClick(event) {
+  const contact = event.target.closest ? event.target.closest("[data-chat-contact]") : null;
+  if (contact) {
+    const key = contact.dataset.chatContact || "";
+    if (key && key !== state.queueActiveKey) {
+      state.queueActiveKey = key;
+      renderQueue();
+    }
+    return;
+  }
+  const sendOne = event.target.closest("button[data-act='queue-send-one']");
+  if (sendOne) {
+    await performAction("queue_send_one", { rule_key: sendOne.dataset.ruleKey || "" });
+    return;
+  }
+  const flushAll = event.target.closest("button[data-act='queue-flush']");
+  if (flushAll) {
+    const pending = state.queue ? state.queue.pending : 0;
+    const ok = await confirmAction(
+      "立即发送全部待发消息？",
+      `将绕过队列间隔，把当前积压的 ${pending} 条消息一次发出。`,
+      "全部发送",
+    );
+    if (!ok) return;
+    await performAction("queue_flush");
+    return;
+  }
+  const clearAll = event.target.closest("button[data-act='queue-clear']");
+  if (clearAll) {
+    const pending = state.queue ? state.queue.pending : 0;
+    const ok = await confirmAction(
+      "清空发送队列？",
+      `将丢弃当前积压的 ${pending} 条消息并清理它们的媒体缓存（不影响定时汇总池）。`,
+      "清空",
+    );
+    if (!ok) return;
+    await performAction("queue_clear");
+    return;
+  }
   const del = event.target.closest("button[data-act='queue-item-delete']");
   if (!del) return;
   const uid = del.dataset.uid;
@@ -3237,7 +3442,7 @@ function bindEvents() {
 
   setupDragSort(els.queueEntries, {
     item: "li.queue-item",
-    group: ".queue-group",
+    group: ".chat-conversation[data-rule-key]",
     wholeItem: true,
     onReorder: (order, groupEl) => {
       const ruleKey = groupEl && groupEl.dataset ? groupEl.dataset.ruleKey : "";
@@ -3258,47 +3463,6 @@ function bindEvents() {
     onCancel: renderDigest,
   });
 
-  els.btnQueueFlush.addEventListener("click", async () => {
-    const pending = state.queue ? state.queue.pending : 0;
-    const ok = await confirmAction(
-      "立即排空发送队列？",
-      `将绕过队列间隔，把当前积压的 ${pending} 条消息一次发出。`,
-      "立即排空",
-    );
-    if (!ok) return;
-    await performAction("queue_flush");
-  });
-  els.btnQueueClear.addEventListener("click", async () => {
-    const pending = state.queue ? state.queue.pending : 0;
-    const ok = await confirmAction(
-      "清空发送队列？",
-      `将丢弃当前积压的 ${pending} 条消息并清理它们的媒体缓存（不影响定时汇总池）。`,
-      "清空",
-    );
-    if (!ok) return;
-    await performAction("queue_clear");
-  });
-
-  els.btnDigestFlush.addEventListener("click", async () => {
-    const pending = state.digest ? state.digest.pending : 0;
-    const ok = await confirmAction(
-      "立即发送全部汇总池？",
-      `将把各汇总池攒下的 ${pending} 条消息立刻发出，不等周期到点。`,
-      "立即发送",
-    );
-    if (!ok) return;
-    await performAction("digest_flush");
-  });
-  els.btnDigestClear.addEventListener("click", async () => {
-    const pending = state.digest ? state.digest.pending : 0;
-    const ok = await confirmAction(
-      "清空汇总池？",
-      `将丢弃攒下还没发的 ${pending} 条消息（不能撤销）。`,
-      "清空",
-    );
-    if (!ok) return;
-    await performAction("digest_clear");
-  });
   els.digestPools.addEventListener("click", handleDigestClick);
 
   els.modalOk.addEventListener("click", () => {

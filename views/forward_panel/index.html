@@ -314,11 +314,6 @@
       <!-- ==================== 发送队列 ==================== -->
       <section class="pane" data-tab="queue" id="panel-queue" hidden>
         <div class="cards" id="queue-status"></div>
-        <div class="toolbar">
-          <button id="btn-queue-flush" type="button">立即排空</button>
-          <span class="spacer"></span>
-          <button class="ghost danger" id="btn-queue-clear" type="button">清空积压</button>
-        </div>
         <div class="section-bar">
           <h3 class="section-title">待发消息</h3>
           <button class="chat-side-btn" type="button" data-chat-side-toggle aria-pressed="false" title="切换消息气泡靠左 / 靠右">
@@ -326,7 +321,7 @@
             <span class="chat-side-label">气泡靠左</span>
           </button>
         </div>
-        <ul class="item-list" id="queue-entries"></ul>
+        <div class="item-list" id="queue-entries"></div>
         <div class="empty" id="queue-empty" hidden>
           <div class="empty-icon" aria-hidden="true">✓</div>
           <b>发送队列当前没有积压</b>
@@ -337,11 +332,6 @@
       <!-- ==================== 定时汇总 ==================== -->
       <section class="pane" data-tab="digest" id="panel-digest" hidden>
         <div class="cards" id="digest-status"></div>
-        <div class="toolbar">
-          <button id="btn-digest-flush" type="button">全部立即发送</button>
-          <span class="spacer"></span>
-          <button class="ghost danger" id="btn-digest-clear" type="button">清空汇总池</button>
-        </div>
         <div class="section-bar">
           <h3 class="section-title">汇总池</h3>
           <button class="chat-side-btn" type="button" data-chat-side-toggle aria-pressed="false" title="切换消息气泡靠左 / 靠右">
@@ -349,7 +339,7 @@
             <span class="chat-side-label">气泡靠左</span>
           </button>
         </div>
-        <ul class="item-list" id="digest-pools"></ul>
+        <div class="item-list" id="digest-pools"></div>
         <div class="empty" id="digest-empty" hidden>
           <div class="empty-icon" aria-hidden="true">◷</div>
           <b>暂无汇总池</b>

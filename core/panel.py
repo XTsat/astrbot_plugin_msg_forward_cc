@@ -48,6 +48,7 @@ from .queue import (
     _queue_find_item,
     _queue_item_delete,
     _queue_reorder_bucket,
+    _queue_send_head_now,
     _start_queue_flush,
 )
 from .tracker import (
@@ -1372,6 +1373,17 @@ def _act_queue_flush(self) -> str:
     return f"📤 已触发立即排空：共 {n} 条积压消息将绕过间隔节流逐条发出"
 
 
+async def _act_queue_send_one(self, body: dict) -> str:
+    """立即发送队列里的第一条消息（每次点击只发一条，与「全部发送」不同）。"""
+    rule_key = str(body.get("rule_key") or "").strip()
+    remaining = await _queue_send_head_now(self, rule_key)
+    if remaining < 0:
+        if rule_key:
+            return "📭 当前对话已没有待发消息"
+        return "📭 发送队列当前没有积压，无需发送"
+    return f"📤 已立即发送队列第一条消息（队列还剩 {remaining} 条）"
+
+
 async def _act_digest_flush(self) -> str:
     total = _digest_total_count(self)
     if total <= 0:
@@ -1460,6 +1472,8 @@ async def _dispatch_action(self, action: str, body: dict) -> str:
         return _act_queue_clear(self)
     if action == "queue_flush":
         return _act_queue_flush(self)
+    if action == "queue_send_one":
+        return await _act_queue_send_one(self, body)
     if action == "digest_flush":
         return await _act_digest_flush(self)
     if action == "digest_flush_pool":
