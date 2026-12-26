@@ -55,31 +55,37 @@
 
       <!-- ==================== 转发记录 ==================== -->
       <section class="pane" data-tab="records" id="panel-records" hidden>
-        <div class="toolbar">
-          <div class="chips" id="record-filters" role="group" aria-label="按状态筛选">
-            <button class="chip on" type="button" data-status="all">全部</button>
-            <button class="chip" type="button" data-status="pending">待发送</button>
-            <button class="chip" type="button" data-status="sent">已发送</button>
-            <button class="chip" type="button" data-status="failed">失败</button>
-          </div>
-          <span class="spacer"></span>
-          <div class="chips" id="record-layouts" role="group" aria-label="记录排列方式">
-            <button class="chip" type="button" data-layout="grid">网格</button>
-            <button class="chip on" type="button" data-layout="masonry">瀑布流</button>
-            <button class="chip" type="button" data-layout="list">列表</button>
-          </div>
-          <button class="chip" id="record-compact-toggle" type="button" aria-pressed="false">紧凑</button>
-          <button class="small ghost" id="btn-records-collapse-all" type="button">全部收起</button>
-          <input class="input" id="record-search" type="search" placeholder="搜索摘要 / 来源 / 目标 / 规则" aria-label="搜索转发记录" />
-          <button class="ghost danger" id="btn-records-clear" type="button">清空记录</button>
+        <div class="records-shell">
+          <aside class="records-side">
+            <div class="records-side-head">
+              <div class="records-side-title">
+                <span>转发记录</span>
+                <span class="records-side-count" id="record-total-count"></span>
+              </div>
+              <button class="small ghost danger" id="btn-records-clear" type="button" title="清空当前筛选的记录">清空记录</button>
+            </div>
+            <div class="chips records-status-chips" id="record-filters" role="group" aria-label="按状态筛选">
+              <button class="chip on" type="button" data-status="all">全部</button>
+              <button class="chip" type="button" data-status="pending">待发送</button>
+              <button class="chip" type="button" data-status="sent">已发送</button>
+              <button class="chip" type="button" data-status="failed">失败</button>
+            </div>
+            <div class="records-search">
+              <svg class="records-search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+              <input class="input" id="record-search" type="search" placeholder="搜索摘要 / 来源 / 目标 / 规则" aria-label="搜索转发记录" />
+            </div>
+            <div class="records-list-wrap">
+              <ul class="record-list" id="record-list"></ul>
+              <div class="empty" id="record-empty" hidden>
+                <div class="empty-icon" aria-hidden="true">◌</div>
+                <b>暂无转发记录</b>
+                <span>有消息被转发或进入队列后会在这里出现</span>
+              </div>
+            </div>
+            <p class="footnote">最近 500 条记录保存在插件数据目录，重启 / 重载后保留。</p>
+          </aside>
+          <section class="records-detail" id="record-detail" aria-live="polite"></section>
         </div>
-        <ul class="record-list" id="record-list"></ul>
-        <div class="empty" id="record-empty" hidden>
-          <div class="empty-icon" aria-hidden="true">◌</div>
-          <b>暂无转发记录</b>
-          <span>有消息被转发或进入队列后会在这里出现</span>
-        </div>
-        <p class="footnote">最近 500 条记录保存在插件数据目录，重启 / 重载后保留。</p>
       </section>
 
       <!-- ==================== 节点图 ==================== -->

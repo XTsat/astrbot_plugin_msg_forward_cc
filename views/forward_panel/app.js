@@ -50,14 +50,10 @@ const state = {
   settingsActiveGroup: 0,
   queueAdvancedOpen: false,
   digestAdvancedOpen: false,
-  recordLayout: "masonry",
-  recordCompact: false,
-  recordLayoutLoaded: false,
   chatSide: "left",
   chatSideLoaded: false,
   queueActiveKey: null,
   digestActiveKey: null,
-  masonryFrame: null,
   umoPickerTarget: "",
   umoPickerUmos: [],
   umoPickerSelected: new Set(),
@@ -75,7 +71,7 @@ const state = {
   graphPan: null,
   mediaObservers: new Map(),
   recordSignature: "",
-  collapsedRecordPools: new Set(),
+  recordActiveKey: null,
   mediaCache: new Map(),
   recordStatus: "all",
   recordKeyword: "",
@@ -158,13 +154,12 @@ const els = {
   graphSourceHint: document.getElementById("graph-source-hint"),
   graphSourceRules: document.getElementById("graph-source-rules"),
   recordFilters: document.getElementById("record-filters"),
-  recordLayouts: document.getElementById("record-layouts"),
-  recordCompactToggle: document.getElementById("record-compact-toggle"),
-  btnRecordsCollapseAll: document.getElementById("btn-records-collapse-all"),
   recordSearch: document.getElementById("record-search"),
   btnRecordsClear: document.getElementById("btn-records-clear"),
   recordList: document.getElementById("record-list"),
   recordEmpty: document.getElementById("record-empty"),
+  recordDetail: document.getElementById("record-detail"),
+  recordTotalCount: document.getElementById("record-total-count"),
   btnRuleAdd: document.getElementById("btn-rule-add"),
   ruleForm: document.getElementById("rule-form"),
   btnRuleCancel: document.getElementById("btn-rule-cancel"),
@@ -489,15 +484,6 @@ async function loadState(options = {}) {
       : [];
     state.defaultCooldown = Number(data.default_cooldown || 0);
     state.umoInfo = { ...state.umoInfo, ...(data.umo_info || {}) };
-    if (!state.recordLayoutLoaded) {
-      const savedLayout = data.ui && data.ui.records_layout;
-      if (RECORD_LAYOUTS.includes(savedLayout)) state.recordLayout = savedLayout;
-      if (data.ui && typeof data.ui.records_compact === "boolean") {
-        state.recordCompact = data.ui.records_compact;
-      }
-      state.recordLayoutLoaded = true;
-      applyRecordLayout();
-    }
     if (!state.chatSideLoaded) {
       const savedSide = data.ui && data.ui.chat_side;
       if (savedSide === "left" || savedSide === "right") state.chatSide = savedSide;
@@ -1001,8 +987,7 @@ function recordOutcomeRow(rec, showRule) {
     </li>`;
 }
 
-function recordMessageCard(group) {
-  const collapsed = state.collapsedRecordPools.has(group.key);
+function recordGroupStats(group) {
   const total = group.records.length;
   const sent = group.records.filter((rec) => rec.status === "sent").length;
   const failed = group.records.filter((rec) => rec.status === "failed").length;
@@ -1012,12 +997,43 @@ function recordMessageCard(group) {
   if (sent) statParts.push(`成功 ${sent}`);
   if (failed) statParts.push(`失败 ${failed}`);
   if (pending) statParts.push(`待发 ${pending}`);
-  const ruleBadges = Array.from(group.rules.entries()).map(([label, name]) => {
+  return { total, sent, failed, pending, tone, statParts };
+}
+
+function recordRuleBadges(group) {
+  return Array.from(group.rules.entries()).map(([label, name]) => {
     const parts = [];
     if (label) parts.push(`<span class="rule-id">${escapeHtml(label)}</span>`);
     if (name) parts.push(`<span>${escapeHtml(name)}</span>`);
     return parts.length ? `<span class="record-msg-rule">${parts.join("")}</span>` : "";
   }).filter(Boolean).join("");
+}
+
+function recordListItem(group, active) {
+  const stats = recordGroupStats(group);
+  const rules = recordRuleBadges(group);
+  const sourceName = umoDisplayName(group.source) || "未知来源";
+  return `
+    <li>
+      <button type="button" class="record-row tone-${stats.tone}${active ? " is-active" : ""}"
+        data-record-key="${escapeHtml(group.key)}" aria-pressed="${active ? "true" : "false"}"
+        title="${escapeHtml(`${formatTs(group.lastTs)} · ${group.summary || "（无摘要）"}`)}">
+        <span class="record-row-head">
+          <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
+          <span class="record-row-rules">${rules || '<span class="muted">未匹配规则</span>'}</span>
+        </span>
+        <span class="record-row-summary">${escapeHtml(group.summary || "（无摘要）")}</span>
+        <span class="record-row-meta">
+          <span>${escapeHtml(sourceName)}</span>
+          <span>${escapeHtml(stats.statParts.join(" · "))}</span>
+        </span>
+      </button>
+    </li>`;
+}
+
+function recordDetailCard(group) {
+  const stats = recordGroupStats(group);
+  const rules = recordRuleBadges(group);
   const multiRules = group.rules.size > 1;
   const typeBadges = (group.contentTypes || [])
     .map((key) => {
@@ -1027,17 +1043,13 @@ function recordMessageCard(group) {
   const mediaHtml = group.mediaRecordId && group.media.length
     ? mediaItemsHtml(group.media, { record: group.mediaRecordId })
     : "";
-  const chevron = `<svg class="record-collapse-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
   return `
-    <li class="record-message msg-card tone-${tone}${collapsed ? " is-collapsed" : ""}">
+    <article class="record-message msg-card records-detail-card tone-${stats.tone}">
       <div class="record-msg-head">
         <div class="record-msg-meta">
           <span class="record-time">${escapeHtml(formatTs(group.lastTs))}</span>
-          <span class="record-msg-rules">${ruleBadges || '<span class="muted">未匹配规则</span>'}</span>
+          <span class="record-msg-rules">${rules || '<span class="muted">未匹配规则</span>'}</span>
         </div>
-        <button class="record-collapse-btn" type="button" data-act="records-pool-toggle"
-          data-pool-key="${escapeHtml(group.key)}" aria-expanded="${collapsed ? "false" : "true"}"
-          title="只收起 / 展开各出口结果"><span>${collapsed ? "展开目标" : "收起目标"}</span>${chevron}</button>
       </div>
       <div class="record-msg-body">
         <div class="record-msg-source">
@@ -1051,39 +1063,22 @@ function recordMessageCard(group) {
       <div class="record-msg-results">
         <div class="record-results-head">
           <span class="record-results-title">转发结果</span>
-          <span class="record-results-stat">${escapeHtml(statParts.join(" · "))}</span>
+          <span class="record-results-stat">${escapeHtml(stats.statParts.join(" · "))}</span>
         </div>
         <ul class="record-outcomes">
           ${group.records.map((rec) => recordOutcomeRow(rec, multiRules)).join("")}
         </ul>
       </div>
-    </li>`;
+    </article>`;
 }
 
-const RECORD_LAYOUTS = ["grid", "masonry", "list"];
-
-function applyRecordLayout() {
-  const layout = RECORD_LAYOUTS.includes(state.recordLayout) ? state.recordLayout : "grid";
-  state.recordLayout = layout;
-  if (els.recordList) {
-    for (const name of RECORD_LAYOUTS) els.recordList.classList.remove(`layout-${name}`);
-    els.recordList.classList.add(`layout-${layout}`);
-    els.recordList.classList.toggle("is-compact", Boolean(state.recordCompact));
-  }
-  if (els.recordLayouts) {
-    for (const chip of els.recordLayouts.querySelectorAll(".chip[data-layout]")) {
-      chip.classList.toggle("on", chip.dataset.layout === layout);
-    }
-  }
-  if (layout === "masonry") {
-    scheduleMasonryLayout();
-  } else {
-    clearMasonryStyles();
-  }
-  if (els.recordCompactToggle) {
-    els.recordCompactToggle.classList.toggle("on", Boolean(state.recordCompact));
-    els.recordCompactToggle.setAttribute("aria-pressed", state.recordCompact ? "true" : "false");
-  }
+function recordDetailPlaceholder() {
+  return `
+    <div class="records-detail-empty">
+      <div class="empty-icon" aria-hidden="true">◧</div>
+      <b>选择一条记录查看详情</b>
+      <span>左侧列表按时间倒序展示；点击任意一条，这里会显示它的来源、内容摘要、媒体与各出口结果。</span>
+    </div>`;
 }
 
 function applyChatSide() {
@@ -1098,95 +1093,51 @@ function applyChatSide() {
   }
 }
 
-function clearMasonryStyles() {
-  const root = els.recordList;
-  if (!root) return;
-  root.style.height = "";
-  for (const card of root.querySelectorAll(":scope > .record-message")) {
-    card.style.position = "";
-    card.style.left = "";
-    card.style.top = "";
-    card.style.width = "";
-    card.style.margin = "";
-  }
+const RECORD_STATUS_LABEL = { all: "", pending: "待发送", sent: "已发送", failed: "失败" };
+
+function updateRecordsClearLabel() {
+  if (!els.btnRecordsClear) return;
+  const label = RECORD_STATUS_LABEL[state.recordStatus] || "";
+  els.btnRecordsClear.textContent = label ? `清空${label}记录` : "清空记录";
+  els.btnRecordsClear.title = label ? `只清空当前筛选（${label}）的记录` : "清空全部转发记录";
 }
 
-function layoutRecordMasonry() {
-  const root = els.recordList;
-  if (!root) return;
-  if (state.recordLayout !== "masonry") {
-    clearMasonryStyles();
-    return;
-  }
-  if (!root.clientWidth) return;
-  const cards = Array.from(root.children).filter((el) => el.classList.contains("record-message"));
-  if (cards.length === 0) {
-    root.style.height = "";
-    return;
-  }
-  const gap = state.recordCompact ? 6 : 8;
-  const minWidth = state.recordCompact ? 320 : 420;
-  const width = root.clientWidth;
-  const columns = Math.max(1, Math.floor((width + gap) / (minWidth + gap)));
-  const columnWidth = Math.max(1, Math.floor((width - gap * (columns - 1)) / columns));
-  const heights = new Array(columns).fill(0);
-  for (const card of cards) {
-    card.style.position = "absolute";
-    card.style.width = `${columnWidth}px`;
-    card.style.margin = "0";
-    card.style.left = "0px";
-    card.style.top = "0px";
-    const height = card.offsetHeight;
-    let column = 0;
-    for (let index = 1; index < columns; index += 1) {
-      if (heights[index] < heights[column]) column = index;
-    }
-    const left = column * (columnWidth + gap);
-    const top = heights[column];
-    card.style.left = `${left}px`;
-    card.style.top = `${top}px`;
-    heights[column] = top + height + gap;
-  }
-  root.style.height = `${Math.max(0, Math.max(...heights) - gap)}px`;
-}
-
-function scheduleMasonryLayout() {
-  if (state.recordLayout !== "masonry") return;
-  if (state.masonryFrame !== null) cancelAnimationFrame(state.masonryFrame);
-  state.masonryFrame = requestAnimationFrame(() => {
-    state.masonryFrame = null;
-    layoutRecordMasonry();
-  });
+function updateRecordsEmptyText() {
+  if (!els.recordEmpty) return;
+  const label = RECORD_STATUS_LABEL[state.recordStatus] || "";
+  const hasFilter = Boolean(label || state.recordKeyword);
+  els.recordEmpty.innerHTML = hasFilter
+    ? `<div class="empty-icon" aria-hidden="true">◌</div><b>没有匹配的记录</b><span>换个筛选条件或清空搜索再试试</span>`
+    : `<div class="empty-icon" aria-hidden="true">◌</div><b>暂无转发记录</b><span>有消息被转发或进入队列后会在这里出现</span>`;
 }
 
 function renderRecords() {
   const rows = state.records;
   setCount(els.tabRecordsCount, rows.length);
-  const signature = `${JSON.stringify(rows)}|${Array.from(state.collapsedRecordPools).join(",")}`;
-  if (signature === state.recordSignature) return; // 数据没变就不重建 DOM，避免图片每 4 秒闪一下
+  if (els.recordTotalCount) els.recordTotalCount.textContent = rows.length ? `${rows.length} 条` : "";
+  const groups = groupRecordsByMessage(rows);
+  const keys = groups.map((group) => group.key);
+  if (!state.recordActiveKey || !keys.includes(state.recordActiveKey)) {
+    state.recordActiveKey = keys.length ? keys[0] : null;
+  }
+  const signature = `${JSON.stringify(rows)}|${state.recordActiveKey}`;
+  if (signature === state.recordSignature) return; // 数据没变就不重建 DOM，避免媒体每 4 秒闪一下
   state.recordSignature = signature;
   els.recordEmpty.hidden = rows.length > 0;
   els.recordList.hidden = rows.length === 0;
+  updateRecordsEmptyText();
+  updateRecordsClearLabel();
   if (rows.length === 0) {
     els.recordList.innerHTML = "";
-    observeRecordMedia(els.recordList);
-    updateRecordsCollapseButton([]);
-    clearMasonryStyles();
+    els.recordDetail.innerHTML = recordDetailPlaceholder();
+    observeRecordMedia(els.recordDetail);
     return;
   }
-  const groups = groupRecordsByMessage(rows);
-  els.recordList.innerHTML = groups.map(recordMessageCard).join("");
-  observeRecordMedia(els.recordList);
-  updateRecordsCollapseButton(groups);
-  scheduleMasonryLayout();
-}
-
-function updateRecordsCollapseButton(groups) {
-  if (!els.btnRecordsCollapseAll) return;
-  const allCollapsed = groups.length > 0
-    && groups.every((group) => state.collapsedRecordPools.has(group.key));
-  els.btnRecordsCollapseAll.disabled = groups.length === 0;
-  els.btnRecordsCollapseAll.textContent = allCollapsed ? "全部展开" : "全部收起";
+  const activeGroup = groups.find((group) => group.key === state.recordActiveKey) || groups[0];
+  state.recordActiveKey = activeGroup.key;
+  els.recordList.innerHTML = groups.map((group) => recordListItem(group, group.key === activeGroup.key)).join("");
+  els.recordDetail.innerHTML = recordDetailCard(activeGroup);
+  observeRecordMedia(els.recordDetail);
 }
 
 const MEDIA_KIND_LABEL = { image: "图片", video: "视频", record: "语音", file: "文件" };
@@ -1231,8 +1182,6 @@ function renderRecordMedia(el, data) {
     node.title = "点击放大";
     node.classList.add("media-zoomable");
     node.addEventListener("click", () => openMediaModal(src, "image"));
-    node.addEventListener("load", () => scheduleMasonryLayout(), { once: true });
-    node.addEventListener("error", () => scheduleMasonryLayout(), { once: true });
   } else if (kind === "video") {
     node = document.createElement("video");
     node.controls = true;
@@ -3057,40 +3006,13 @@ function bindEvents() {
   });
 
   els.recordList.addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-act='records-pool-toggle']");
-    if (!button) return;
-    const key = button.dataset.poolKey || "";
-    if (state.collapsedRecordPools.has(key)) state.collapsedRecordPools.delete(key);
-    else state.collapsedRecordPools.add(key);
+    const row = event.target.closest ? event.target.closest("button[data-record-key]") : null;
+    if (!row) return;
+    const key = row.dataset.recordKey || "";
+    if (!key || key === state.recordActiveKey) return;
+    state.recordActiveKey = key;
     state.recordSignature = "";
     renderRecords();
-  });
-
-  els.btnRecordsCollapseAll.addEventListener("click", () => {
-    const groups = groupRecordsByMessage(state.records);
-    const allCollapsed = groups.length > 0
-      && groups.every((group) => state.collapsedRecordPools.has(group.key));
-    for (const group of groups) {
-      if (allCollapsed) state.collapsedRecordPools.delete(group.key);
-      else state.collapsedRecordPools.add(group.key);
-    }
-    state.recordSignature = "";
-    renderRecords();
-  });
-
-  els.recordLayouts.addEventListener("click", (event) => {
-    const chip = event.target.closest(".chip[data-layout]");
-    if (!chip) return;
-    state.recordLayout = chip.dataset.layout;
-    applyRecordLayout();
-    apiPost("panel/action", { action: "ui_prefs_update", records_layout: state.recordLayout })
-      .catch(() => {});
-  });
-  els.recordCompactToggle.addEventListener("click", () => {
-    state.recordCompact = !state.recordCompact;
-    applyRecordLayout();
-    apiPost("panel/action", { action: "ui_prefs_update", records_compact: state.recordCompact })
-      .catch(() => {});
   });
 
   els.recordFilters.addEventListener("click", (event) => {
@@ -3100,6 +3022,10 @@ function bindEvents() {
     for (const item of els.recordFilters.querySelectorAll(".chip")) {
       item.classList.toggle("on", item === chip);
     }
+    state.recordActiveKey = null;
+    state.recordSignature = "";
+    updateRecordsClearLabel();
+    updateRecordsEmptyText();
     loadRecords();
   });
 
@@ -3107,14 +3033,24 @@ function bindEvents() {
     if (state.searchTimer) clearTimeout(state.searchTimer);
     state.searchTimer = setTimeout(() => {
       state.recordKeyword = els.recordSearch.value.trim();
+      state.recordActiveKey = null;
+      state.recordSignature = "";
+      updateRecordsEmptyText();
       loadRecords();
     }, SEARCH_DEBOUNCE_MS);
   });
 
   els.btnRecordsClear.addEventListener("click", async () => {
-    const ok = await confirmAction("清空转发记录？", "只会清空本次运行的记录列表，不影响队列与汇总池。", "清空");
+    const status = state.recordStatus === "all" ? "" : state.recordStatus;
+    const label = RECORD_STATUS_LABEL[state.recordStatus] || "";
+    const title = label ? `清空${label}记录？` : "清空全部转发记录？";
+    const desc = label
+      ? `只会清空当前筛选（${label}）的记录，其他状态的记录保留；不影响队列与汇总池。`
+      : "只会清空本次运行的全部转发记录，不影响队列与汇总池。";
+    const ok = await confirmAction(title, desc, label ? `清空${label}` : "清空");
     if (!ok) return;
-    await performAction("records_clear");
+    await performAction("records_clear", { status });
+    state.recordActiveKey = null;
     await loadRecords();
   });
 
@@ -3541,7 +3477,6 @@ function bindEvents() {
   });
 
   window.addEventListener("resize", () => {
-    if (state.tab === "records") scheduleMasonryLayout();
     if (state.tab === "graph") {
       if (!state.graphViewTouched) fitGraphView();
       if (state.graphSelected && !els.graphEditor.hidden) {
@@ -3593,7 +3528,6 @@ async function main() {
   }
   bindEvents();
   applyPanelMode(state.panelMode);
-  applyRecordLayout();
   await refreshAll();
   startPolling();
 }

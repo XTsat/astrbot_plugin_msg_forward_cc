@@ -380,13 +380,47 @@ def _track_stats(self) -> dict:
     }
 
 
-def _track_clear(self) -> int:
-    """清空转发记录与本次运行统计，返回丢弃的记录条数。"""
+def _track_clear(self, status: str = "") -> int:
+    """清空转发记录，返回丢弃的记录条数。
+
+    status 为空 / all 时清空全部并复位本次运行统计；传 pending / sent / failed 时
+    只清对应筛选（pending = queued / pooled）的记录，并按清掉的条数扣减累计成功 / 失败。
+    """
     state = _track_state(self)
-    removed = len(state["records"])
-    self._forward_track = {
-        "records": [], "index": {}, "seq": state["seq"], "sent": 0, "failed": 0,
-    }
+    if not status or status == "all":
+        removed = len(state["records"])
+        self._forward_track = {
+            "records": [], "index": {}, "seq": state["seq"], "sent": 0, "failed": 0,
+        }
+        _track_save(self, force=True)
+        return removed
+
+    def matched(record: dict) -> bool:
+        if status == "pending":
+            return record.get("status") in ("queued", "pooled")
+        return record.get("status") == status
+
+    kept: list = []
+    removed = 0
+    removed_sent = 0
+    removed_failed = 0
+    for record in state["records"]:
+        if isinstance(record, dict) and matched(record):
+            removed += 1
+            if record.get("status") == "sent":
+                removed_sent += 1
+            elif record.get("status") == "failed":
+                removed_failed += 1
+            key = record.get("key")
+            if key and state["index"].get(key) is record:
+                state["index"].pop(key, None)
+        else:
+            kept.append(record)
+    state["records"] = kept
+    if removed_sent:
+        state["sent"] = max(0, int(state.get("sent") or 0) - removed_sent)
+    if removed_failed:
+        state["failed"] = max(0, int(state.get("failed") or 0) - removed_failed)
     _track_save(self, force=True)
     return removed
 

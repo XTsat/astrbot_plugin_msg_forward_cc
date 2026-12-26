@@ -1442,8 +1442,18 @@ def _act_digest_clear(self) -> str:
     return f"🗑️ 已清空定时汇总池（丢弃 {n} 条待发消息）"
 
 
-def _act_records_clear(self) -> str:
-    n = _track_clear(self)
+def _act_records_clear(self, body: dict) -> str:
+    """清空转发记录；body.status 指定只清某一筛选（all / 空 = 全部）。"""
+    status = str(body.get("status") or "").strip().lower()
+    if status == "all":
+        status = ""
+    if status not in ("", "pending", "sent", "failed"):
+        raise PanelActionError("记录筛选范围不合法")
+    n = _track_clear(self, status)
+    labels = {"pending": "待发送", "sent": "已发送", "failed": "失败"}
+    label = labels.get(status, "")
+    if label:
+        return f"🗑️ 已清空{label}记录（{n} 条）"
     return f"🗑️ 已清空转发记录（{n} 条）"
 
 
@@ -1504,7 +1514,7 @@ async def _dispatch_action(self, action: str, body: dict) -> str:
     if action == "digest_clear":
         return _act_digest_clear(self)
     if action == "records_clear":
-        return _act_records_clear(self)
+        return _act_records_clear(self, body)
     raise PanelActionError(f"未知操作：{action}")
 
 
