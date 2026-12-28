@@ -7,6 +7,8 @@ const BRIDGE_WAIT_ATTEMPTS = 20;
 const BRIDGE_WAIT_INTERVAL_MS = 100;
 const POLL_INTERVAL_MS = 4000;
 const SEARCH_DEBOUNCE_MS = 300;
+const TEXT_COLLAPSE_CHARS = 160;
+const TEXT_COLLAPSE_LINES = 4;
 
 const STATUS_META = {
   queued: { text: "已入队", cls: "warn" },
@@ -32,6 +34,7 @@ const TYPE_FALLBACK = {
 
 const DELETE_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 12h10l1-12M10 11v5M14 11v5"/></svg>`;
 const SEND_ICON_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12 20 4l-6 16-3.5-6.5L4 12Z"/></svg>`;
+const TEXT_TOGGLE_CHEVRON = `<svg class="text-toggle-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
 
 const state = {
   bridge: null,
@@ -84,6 +87,7 @@ const state = {
   recordStatus: "all",
   recordKeyword: "",
   recordRequest: 0,
+  expandedText: new Set(),
   busy: false,
   timer: null,
   searchTimer: null,
@@ -289,6 +293,26 @@ function escapeHtml(value) {
     '"': "&quot;",
     "'": "&#39;",
   }[ch]));
+}
+
+function textNeedsCollapse(text) {
+  const value = String(text || "");
+  return value.length > TEXT_COLLAPSE_CHARS || value.split(/\r?\n/).length > TEXT_COLLAPSE_LINES;
+}
+
+function collapsibleTextHtml(text, cls, key) {
+  const value = String(text || "");
+  if (!textNeedsCollapse(value)) {
+    return `<div class="${cls}">${escapeHtml(value)}</div>`;
+  }
+  const expanded = state.expandedText.has(key);
+  return `<div class="text-collapse is-long${expanded ? " is-expanded" : ""}">
+      <div class="${cls} text-collapse-body">${escapeHtml(value)}</div>
+      <button type="button" class="text-toggle-btn" data-text-toggle="${escapeHtml(key)}"
+        aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "收起内容" : "展开查看完整内容"}">
+        <span data-text-toggle-label>${expanded ? "收起" : "展开全文"}</span>${TEXT_TOGGLE_CHEVRON}
+      </button>
+    </div>`;
 }
 
 function toast(message, isError) {
@@ -1045,16 +1069,17 @@ function recordTypeBadges(keys) {
 function recordChatPreviewHtml(preview, recordId) {
   const nodes = preview && Array.isArray(preview.nodes) ? preview.nodes : [];
   if (nodes.length === 0) return "";
-  const nodeHtml = nodes.map((node) => {
+  const nodeHtml = nodes.map((node, index) => {
     const mediaList = Array.isArray(node.media) ? node.media : [];
     const mediaHtml = mediaList.length && recordId
       ? `<div class="record-media record-chat-media">${mediaList.map((item) => mediaItemHtml({ record: recordId }, item)).join("")}</div>`
       : "";
+    const textKey = `rn:${recordId || "solo"}:${index}`;
     return `
     <div class="record-chat-node">
       <span class="record-chat-sender">${escapeHtml(node.name || "未知发送者")}</span>
       <div class="record-chat-content">
-        <span class="record-chat-text">${escapeHtml(node.text || "（无内容）")}</span>
+        ${collapsibleTextHtml(node.text || "（无内容）", "record-chat-text", textKey)}
         ${mediaHtml}
       </div>
     </div>`;
@@ -1335,7 +1360,7 @@ function recordPoolDetailCard(group) {
           <span class="record-pool-source">${escapeHtml(sourceName)}</span>
           ${typeBadges ? `<span class="record-msg-types">${typeBadges}</span>` : ""}
         </div>
-        ${chatFields.onlyChatSummary ? "" : `<div class="record-msg-text">${escapeHtml(chatFields.summary)}</div>`}
+        ${chatFields.onlyChatSummary ? "" : collapsibleTextHtml(chatFields.summary, "record-msg-text", `rp:${rec.id || ""}`)}
         ${chatFields.previewHtml}
         ${mediaHtml}
       </div>`;
@@ -1434,7 +1459,7 @@ function recordDetailCard(group) {
       </div>
       <div class="record-msg-body">
         ${typeBadges ? `<div class="record-msg-types record-detail-types">${typeBadges}</div>` : ""}
-        ${chatFields.onlyChatSummary ? "" : `<div class="record-msg-text">${escapeHtml(chatFields.summary)}</div>`}
+        ${chatFields.onlyChatSummary ? "" : collapsibleTextHtml(chatFields.summary, "record-msg-text", `r:${group.key || ""}`)}
         ${chatFields.previewHtml}
         ${visibleMediaHtml}
       </div>
@@ -1749,7 +1774,7 @@ function queueItemRow(entry) {
         </div>
         <div class="chat-bubble">
           <div class="chat-target"><span class="route-side-label">发往</span>${umoStack([entry.target])}</div>
-          <div class="chat-text">${escapeHtml(entry.summary || "（无摘要）")}</div>
+          ${collapsibleTextHtml(entry.summary || "（无摘要）", "chat-text", `q:${entry.uid || ""}`)}
           ${mediaHtml}
         </div>
       </div>
@@ -1896,7 +1921,7 @@ function poolItemRow(pool, item) {
         </div>
         <div class="chat-bubble">
           <div class="chat-target"><span class="route-side-label">来自</span>${umoStack([item.source_umo])}</div>
-          <div class="chat-text">${escapeHtml(item.summary || "（无摘要）")}</div>
+          ${collapsibleTextHtml(item.summary || "（无摘要）", "chat-text", `d:${pool.key || ""}:${item.uid || ""}`)}
           ${mediaHtml}
         </div>
       </div>
@@ -3510,6 +3535,21 @@ function bindEvents() {
     event.preventDefault();
     event.stopPropagation();
   }, true);
+  document.addEventListener("click", (event) => {
+    const toggle = event.target.closest ? event.target.closest("button[data-text-toggle]") : null;
+    if (!toggle) return;
+    const key = toggle.dataset.textToggle || "";
+    const wrap = toggle.closest(".text-collapse");
+    if (!wrap || !key) return;
+    event.preventDefault();
+    const expanded = wrap.classList.toggle("is-expanded");
+    if (expanded) state.expandedText.add(key);
+    else state.expandedText.delete(key);
+    toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    toggle.title = expanded ? "收起内容" : "展开查看完整内容";
+    const label = toggle.querySelector("[data-text-toggle-label]");
+    if (label) label.textContent = expanded ? "收起" : "展开全文";
+  });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") hideFieldTooltip();
   });
