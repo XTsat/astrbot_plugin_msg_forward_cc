@@ -32,7 +32,6 @@ from astrbot.core.message.components import (
 from ..domain.constants import (
     _TRACK_MAX_RECORDS,
     _TRACK_SAVE_MIN_INTERVAL,
-    _TRACK_SUMMARY_LIMIT,
 )
 from ..utils.jsonio import load_json, save_json
 from .content import _comp_type_name
@@ -58,12 +57,9 @@ _TRACK_VIAS = ("direct", "native", "queue", "digest")
 
 
 def _component_summary(comp) -> str:
-    """单个消息组件的简短摘要（文字取前几十字，媒体用占位标签）。"""
+    """单个消息组件的展示文本（文字原样保留，媒体用占位标签）。"""
     if isinstance(comp, Plain):
-        text = " ".join(str(getattr(comp, "text", "") or "").split())
-        if len(text) > 30:
-            return text[:30] + "…"
-        return text
+        return str(getattr(comp, "text", "") or "")
     if isinstance(comp, File):
         name = str(getattr(comp, "name", "") or "").strip()
         return f"[文件:{name}]" if name else "[文件]"
@@ -108,15 +104,32 @@ def _record_content_types(summary: str, media=None) -> list[str]:
     return [key for key in _RECORD_TYPE_ORDER if key in found]
 
 
-def _chain_summary(chain, limit: int = _TRACK_SUMMARY_LIMIT) -> str:
-    """把一条消息链压成一行摘要，供转发记录列表展示（超长截断加省略号）。"""
-    parts = []
+def _chain_summary(chain, limit: int | None = None) -> str:
+    """把消息链拼成完整的展示文本，供面板队列 / 汇总池 / 转发记录展示。
+
+    文字原样保留（含换行与空格），图片等非文字组件用占位标签并在相邻内容间留空格；
+    默认不截断，传正整数 limit 时才按字符截断并加省略号。"""
+    parts: list[str] = []
+    last_was_tag = False
     for comp in chain or ():
+        if isinstance(comp, Plain):
+            text = _component_summary(comp)
+            if not text:
+                continue
+            if last_was_tag and not text[0].isspace():
+                parts.append(" ")
+            parts.append(text)
+            last_was_tag = False
+            continue
         piece = _component_summary(comp)
-        if piece:
-            parts.append(piece)
-    text = " ".join(parts)
-    if len(text) > limit:
+        if not piece:
+            continue
+        if parts and not parts[-1][-1].isspace():
+            parts.append(" ")
+        parts.append(piece)
+        last_was_tag = True
+    text = "".join(parts)
+    if limit and limit > 0 and len(text) > limit:
         text = text[:limit] + "…"
     return text
 
@@ -212,26 +225,11 @@ def _chain_media(chain, out: list[dict] | None = None, limit: int = 8) -> list[d
 
 
 _TRACK_FORWARD_PREVIEW_NODES = 30
-_TRACK_FORWARD_PREVIEW_TEXT = 500
 
 
 def _preview_node_text(components) -> str:
-    """把一条聊天记录节点里的组件压成一行可读文本（文字 + 媒体占位）。"""
-    parts: list[str] = []
-    for comp in components or ():
-        if isinstance(comp, Plain):
-            text = " ".join(str(getattr(comp, "text", "") or "").split())
-            if text:
-                parts.append(text)
-        elif isinstance(comp, File):
-            name = str(getattr(comp, "name", "") or "").strip()
-            parts.append(f"[文件:{name}]" if name else "[文件]")
-        else:
-            parts.append(_component_summary(comp))
-    text = " ".join(parts)
-    if len(text) > _TRACK_FORWARD_PREVIEW_TEXT:
-        text = text[:_TRACK_FORWARD_PREVIEW_TEXT] + "…"
-    return text
+    """把一条聊天记录节点里的组件拼成完整可读文本（文字原样保留 + 媒体占位）。"""
+    return _chain_summary(components)
 
 
 def _chain_forward_preview(chain) -> dict | None:
@@ -361,7 +359,7 @@ def _normalize_forward_preview(value) -> dict | None:
                 media.append({"index": index, "kind": str(entry.get("kind") or "file")})
         nodes.append({
             "name": str(item.get("name") or "")[:60],
-            "text": str(item.get("text") or "")[:_TRACK_FORWARD_PREVIEW_TEXT + 1],
+            "text": str(item.get("text") or ""),
             "media": media,
         })
     if not nodes:

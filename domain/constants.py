@@ -212,9 +212,6 @@ _DIGEST_RETRY_DELAY = 300.0
 # 内存里的最近转发记录条数上限（环形缓冲，超出丢弃最旧的记录）
 _TRACK_MAX_RECORDS = 500
 
-# 单条记录摘要（消息内容预览）的最大字符数
-_TRACK_SUMMARY_LIMIT = 80
-
 # 转发记录接口一次最多返回的条数（与内存/落盘保留条数一致）
 _PANEL_RECORDS_MAX = 500
 

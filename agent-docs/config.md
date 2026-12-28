@@ -173,7 +173,7 @@
 | 合并记录里统一的 QQ 号（决定头像） | `digest_forward_uin` | string, 空 | 合并记录中所有节点都用该 QQ 号，头像由协议端按 QQ 号取（不能直接传图片）；空=保留原发送者（只填昵称时头像仍为各自原来的）；`default` / `0` / `-`=统一用默认头像、不引用真实账号（uin=0 时 SnowLuma 回退机器人自身头像，NapCat 一般显示 QQ 默认头像） |
 | 定时汇总保留原有聊天记录 | `digest_preserve_forward` | bool, false | 开启后池里本身是聊天记录（合并转发）的条目原样单独发、不塞进汇总记录，其余普通消息仍合并成一条；默认关闭=全部塞进汇总记录 |
 | 发送媒体前先下载到本地 | `download_media_before_send` | bool, false | 跨设备转发提示找不到文件时才开启 |
-| 转发记录展开聊天记录内容 | `record_chat_preview` | bool, true | 转发聊天记录时把内部消息摘要（发送者 + 文字 / 媒体占位，限 30 条 × 500 字）存进 `forward_preview` 供记录详情展开；只占 `records.json`，不额外保存媒体文件 |
+| 转发记录展开聊天记录内容 | `record_chat_preview` | bool, true | 转发聊天记录时把内部消息原文（发送者 + 文字 / 媒体占位，最多 30 条、文字不截断）存进 `forward_preview` 供记录详情展开；只占 `records.json`，不额外保存媒体文件 |
 | 转发聊天记录时保留原始发送时间 | `forward_keep_time` | bool, true | 关闭则聊天记录里每条消息显示为转发时的时间 |
 | 合并记录的发送方式 | `forward_send_mode` | string, auto | auto=自动（能原生就原生，含可还原卡片时改走重建还原）/ native=优先原生（不因卡片改走重建）/ rebuild=优先重建（逐条重写，卡片尽量还原）；旧开关 `forward_native_relay` / `forward_card_auto_rebuild` 升级时自动折算 |
 | 聊天记录卡片预览 | `forward_card_preview` | string, source | source=来源 + 标题（默认，显示卡片原本传递的预览文本，保留「[QQ小程序]」「[分享]」等来源前缀）；title=仅标题（卡片预览行只显示卡片标题）；off=不显示（统一 `[卡片消息]`）；不显示简介 / 上传者 / 跳转链接等其它信息 |

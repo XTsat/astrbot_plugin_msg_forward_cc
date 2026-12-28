@@ -2104,6 +2104,7 @@ body[data-chat-side="right"] .chat-bubble {
   line-height: 1.55;
   color: var(--text);
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .chat-bubble .record-media {
@@ -2476,6 +2477,7 @@ body[data-chat-side="right"] .chat-bubble {
   line-height: 1.55;
   color: var(--text);
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .record-msg-body .record-media-item {
